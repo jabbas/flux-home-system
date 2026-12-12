@@ -6,10 +6,14 @@
   ],
   "timezone": "Europe/Warsaw",
   "flux": {
-    "fileMatch": ["^flux/.+\\.ya?ml$"]
+    "managerFilePatterns": [
+      "/^flux/.+\\.ya?ml$/"
+    ]
   },
   "helmv3": {
-    "fileMatch": ["^flux/.+/chart/Chart\\.ya?ml$"]
+    "managerFilePatterns": [
+      "/^flux/.+/chart/Chart\\.ya?ml$/"
+    ]
   },
   "packageRules": [
     {
