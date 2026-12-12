@@ -5,7 +5,14 @@ metadata:
   name: metallb
   namespace: metallb-system
 spec:
-  interval: 24h
+  interval: 30m
+  timeout: 15m
+  install:
+    remediation:
+      retries: 3
+  upgrade:
+    remediation:
+      retries: 3
   values:
     controller:
       resources:
@@ -31,7 +38,7 @@ spec:
   chart:
     spec:
       chart: metallb
-      version: "0.16.1"
+      version: "0.16.2"
       reconcileStrategy: ChartVersion
       sourceRef:
         kind: HelmRepository
