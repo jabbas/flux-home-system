@@ -15,6 +15,11 @@ spec:
         name: traefik
         namespace: flux-system
   interval: 1m0s
+  # Both Traefik releases (traefik and traefik-internal) share the same CRDs.
+  # Only this release updates them on chart upgrade; traefik-internal must not
+  # set upgrade.crds, so there is exactly one owner of the CRDs.
+  upgrade:
+    crds: CreateReplace
   values:
     deployment:
       kind: DaemonSet
