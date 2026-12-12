@@ -37,10 +37,8 @@ spec:
               args:
                 # Do not evict pods on nodes that are under memory pressure
                 nodeFit: true
-                # Do not evict system-critical pods (PriorityClass >= system-cluster-critical)
-                evictSystemCriticalPods: false
-                # Do not evict pods with local storage
-                evictLocalStoragePods: false
+                # System-critical pods and pods with local storage are not evicted:
+                # the descheduler's defaults (podProtections) already protect them.
 
             # Evict pods that violate their TopologySpreadConstraints so the
             # scheduler can re-place them on better nodes. Covers both hard
