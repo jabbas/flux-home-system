@@ -37,7 +37,11 @@ database:
   # with a valid-looking backup config and zero backups.
   # Format: <sec> <min> <hour> <day-of-month> <month> <day-of-week>
   backupSchedule: "0 0 2 * * 1"  # Mondays 02:00:00
-  snapshotClassName: democratic-csi
+  # The volumes above are iSCSI zvols (zfs-iscsi-db), so snapshots need the iSCSI
+  # driver's class. The NFS class (democratic-csi) snapshots a stale NFS dataset of
+  # the same name left over from before the move to iSCSI: CNPG still reports the
+  # backup "completed" (identical restoreSize every week) but it holds no live data.
+  snapshotClassName: democratic-csi-iscsi
   resources:
     requests:
       cpu: 100m
