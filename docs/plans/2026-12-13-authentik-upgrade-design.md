@@ -452,6 +452,28 @@ robi je jednokrotnie [do potwierdzenia, 10.10]; stare pody 2026.5.4 mogą przez 
 schemacie — oczekiwane; po gotowości nowych podów stare są usuwane. Embedded outpost w nowym serwerze łączy się z
 API i ładuje providery.
 
+### 6.2a Krok 1 — wykonanie 2026-12-13 (notatki z przebiegu)
+
+- Zrzut `pg_dump` zapisany w podzie w `/controller/tmp` (`/tmp` jest tylko do odczytu; `/controller/tmp` jest
+  zapisywalny, `tar` istnieje, `kubectl cp` działa), skopiowany do `~/authentik-pre-2026.8.7-2026-12-13.sql`
+  (70751887 B, 215 tabel `COPY`) i na `pve.home` do `/rpool/home/backup/authentik-db-dumps/` (ten sam rozmiar).
+  Nowszy `pg_dump` kończy plik liniami `\unrestrict …`, więc kontrola „koniec zrzutu” szuka znacznika
+  `PostgreSQL database dump complete` w kilku ostatnich liniach, nie w ostatniej.
+- Przed zmianą: migawka iSCSI `authentik-stack-db-pre-2026-8-7` (`completed`).
+- Pull request z `Chart.yaml`, `Chart.lock`, `charts/authentik-2026.8.7.tgz`, `web.base_url`, `server.replicas: 1`,
+  `timeout: 15m` HelmReleasu i regułą Renovate zmergowany; rollout ok. 2 minuty, bez interwencji.
+- Migracje są serializowane: w logu serwera `lifecycle.migrate` zwalnia „database lock” po migracjach
+  (sekcja 10, punkt 10 rozstrzygnięty); `server.replicas: 1` zostaje do zakończenia kroku 2 (nie przywracać 2
+  między krokami — dwie zmiany tej samej wartości bez korzyści).
+- Weryfikacja: obraz 2026.8.7 (serwer i worker), outpost `2026.8.7`, 777 migracji (było 717), `Backfilled base_url:
+  https://authentik.dev.home`, `issuer` Grafany bez zmian, forwardAuth `tekton`/`vmui` → 302 do authentika,
+  `remote` 10.244.2.0/.1 i `scheme` https jak w punkcie odniesienia.
+- Obserwacja: trzy domyślne blueprinty w `error` od 01:15:25 UTC — `Default - Brand` (stary worker 2026.5.4 na już
+  zmigrowanym schemacie: brak kolumny `prevent_duplicate_devices`; powinien się naprawić przy następnym
+  przebiegu wykrywania), `System - Object Attributes - User` i `Default - Request flow` (brak plików
+  `/blueprints/system/object-attributes-user.yaml` i `/blueprints/default/flow-default-request-flow.yaml` — w 2026.8
+  usunięte/przeniesione; osierocone instancje). Nasze 37 blueprintów jest `successful`.
+
 ### 6.3 Krok 1 — weryfikacja
 
 Okno: HelmRelease `Ready` w ciągu 15 minut od rekoncyliacji; pełna weryfikacja w ciągu 30 minut.
