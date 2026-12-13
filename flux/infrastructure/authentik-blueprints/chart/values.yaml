@@ -24,6 +24,8 @@ groups:
     superuser: false
   - name: tekton-admins
     superuser: false
+  - name: firecrawl-admins
+    superuser: false
 
 # Users to create
 users:
@@ -36,6 +38,7 @@ users:
       - authentik Admins
       - monitoring-admins
       - tekton-admins
+      - firecrawl-admins
 
 # OIDC configuration
 oidc:
@@ -62,6 +65,9 @@ oidc:
 
   tekton:
     icon: https://raw.githubusercontent.com/cncf/artwork/main/projects/tekton/icon/color/tekton-icon-color.svg
+
+  firecrawl:
+    icon: https://avatars.githubusercontent.com/u/135057108  # Firecrawl GitHub org avatar
 
 # RBAC for OIDC users
 clusterAdminUsers:
