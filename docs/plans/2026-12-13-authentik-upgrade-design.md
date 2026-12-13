@@ -1,8 +1,9 @@
 # Aktualizacja authentik 2026.5.4 → 2026.8.7 → 2026.11.0 — design i plan
 
-Data: 2026-12-13. **Status: po przeglądzie niezależnego recenzenta, uwagi uwzględnione; czeka na wykonanie** (design +
-plan wykonania w jednym dokumencie — świadome połączenie, więc nazwa pliku nie ma sufiksu `-implementation`; nic nie
-zostało zmienione ani w repozytorium, ani na klastrze).
+Data: 2026-12-13. **Status: krok 0 i krok 1 (2026.8.7) wykonane i zweryfikowane (sekcja 6.2a); krok 2 (2026.11.0)
+czeka na okres obserwacji (6.4).** Design + plan wykonania w jednym dokumencie — świadome połączenie, więc nazwa pliku
+nie ma sufiksu `-implementation`. Sekcje 1–5 opisują stan **sprzed** wykonania (np. „Wersja na klastrze 2026.5.4”,
+„firecrawl bez providera”); stan faktyczny po kroku 1 jest w 2.2a, 2.5 i 6.2a.
 Klaster: Talos 1.14.0, Kubernetes 1.37.0, Flux 2.10.2, kontekst `admin@k8s`.
 Zakres: HelmRelease `authentik-stack` (wrapper chart `flux/infrastructure/authentik/chart/`), pośrednio
 `authentik-blueprints`, baza CloudNativePG `authentik-stack-db`, konfiguracja Renovate.
@@ -83,11 +84,21 @@ Values podchartu (fragment istotny dla aktualizacji):
   `http://authentik-stack-server.authentik.svc.cluster.local/outpost.goauthentik.io/auth/traefik`
   z `trustForwardHeader: true`.
 
-Obserwacja poboczna (istniejąca wcześniej, nie blokuje): aplikacja `headlamp` w bazie **nie ma providera**
-(`provider` = pusty). Provider w authentik może należeć tylko do jednej aplikacji; „Talos Cluster” jest przypięty do
-`talos-cluster`, więc przypisanie z `blueprint-headlamp-oidc.yaml` nie zostaje. Logowanie do Headlampa działa mimo to,
-bo Headlamp używa klienta OIDC (OpenID Connect) providera „Talos Cluster” bezpośrednio; kafelek „Headlamp” na stronie
-użytkownika prowadzi donikąd. Do osobnego uporządkowania (dług w sekcji 9).
+Obserwacja poboczna: aplikacja `headlamp` w bazie **nie ma providera** (`provider` = pusty). Provider w authentik może
+należeć tylko do jednej aplikacji; „Talos Cluster” jest przypięty do `talos-cluster`, więc przypisanie z
+`blueprint-headlamp-oidc.yaml` nie zostaje. Logowanie do Headlampa działa mimo to, bo Headlamp używa klienta OIDC
+(OpenID Connect) providera „Talos Cluster” bezpośrednio. **Rozwiązane (2026-12-13):** kafelek „Headlamp” jest teraz
+launcherem z `meta_launch_url` (bez providera), więc prowadzi do Headlampa.
+
+### 2.2a Stan po kroku 1 [zweryfikowane 2026-12-13]
+
+- Dodane po zakończeniu planowania: provider proxy „Firecrawl Proxy” (`blueprint-firecrawl.yaml`, grupa
+  `firecrawl-admins`, `meta_launch_url` na `/admin/queues`) — razem 41 instancji blueprintów, wszystkie `successful`;
+  outpost ma trzech providerów (Victoria Metrics, Tekton, Firecrawl).
+- **OAuth2/OIDC wymaga jawnych `grant_types`.** Od 2026.8 `/authorize` odrzuca grant spoza listy providera
+  (`invalid_request`), a blueprint bez tego pola dostaje pustą listę domyślną — logowanie psuje się tuż po
+  przekierowaniu i nic tego nie zgłasza w statusie blueprintu. Naprawione dla Grafany i Talosa
+  (`[authorization_code, refresh_token]`); to dodatkowy warunek kroku 2 i każdego nowego providera OAuth2.
 
 ### 2.3 Sieć między Traefikiem a authentikiem [zweryfikowane]
 
@@ -132,8 +143,13 @@ użytkownika prowadzi donikąd. Do osobnego uporządkowania (dług w sekcji 9).
   Tekton Proxy i Victoria Metrics Proxy. Outpost nie dopasowuje hosta, żądanie
   `/outpost.goauthentik.io/auth/traefik` trafia do routera aplikacji authentik, który odpowiada 404, a Traefik
   przekazuje tę odpowiedź klientowi. Middleware istnieje od 2026-09-06, więc 404 jest **sprzed zmian w tej sesji**
-  i nie ma związku z aktualizacją. Naprawa (poza zakresem): blueprint dla firecrawl + rejestracja w
-  `blueprints.configMaps` + dopisanie providera do `blueprint-outpost.yaml` (trzy kroki z AGENTS.md).
+  i nie ma związku z aktualizacją. **Naprawione (2026-12-13, po kroku 1):** trzy kroki z AGENTS.md (blueprint,
+  rejestracja w `blueprints.configMaps`, provider w `blueprint-outpost.yaml`). Dodatkowo, niezależnie od
+  authentika: Firecrawl 2.11 wyłącza trasy administracyjne bez `BULL_AUTH_KEY`, a `/admin/` samo w sobie nie jest
+  trasą aplikacji. Panel kolejek serwuje wewnętrzny listener (`ADMIN_INTERNAL_PORT=3003`, osobny Service i trasa
+  `/admin` za forwardAuth, repozytorium `flux-homeapps`); adres panelu: `https://firecrawl.dev.home/admin/queues`.
+  Wewnętrzny listener nie sprawdza klucza, więc dostępu pilnuje wyłącznie Authentik (każdy pod w klastrze sięga do
+  `:3003` bez niego).
 - W logach serwera co kilka sekund widać `302` dla `tekton.dev.home` z jednej przeglądarki oraz ostrzeżenia
   `failed to save session: context canceled` od Tekton Proxy — wygląda na kartę przeglądarki z wygasłą sesją,
   odpytującą dashboard. Nie blokuje; warto odróżnić od nowych błędów po aktualizacji.
@@ -188,7 +204,7 @@ rendery `$TMPDIR/opencode/render-<wersja>/`. Repozytorium nie było modyfikowane
 | 2026.11: JIT PostgreSQL wyłączany dla własnego użytkownika bazy [niezweryfikowane] | prawdopodobnie bez wpływu | `jit` jest parametrem ustawialnym przez użytkownika; właściciel bazy `authentik` powinien móc go ustawić. Kontrola w logach migracji |
 | 2026.11.0: regresja — zapis pola `target` odczytanego z API powiązań polityk kończy się błędem 400 [niezweryfikowane] | niskie | dotyczy edycji w interfejsie/API; nasze policy bindings tworzą blueprinty. Kontrola: status blueprintów po kroku 2. Rozważyć czekanie na 2026.11.1 (decyzja w sekcji 13) |
 | 2026.11: podpis tokenów OAuth2/OIDC certyfikatami ML-DSA, niewymuszony [niezweryfikowane] | nie | nic nie zmieniamy |
-| **Nowe ustalenie (2026-12-13):** w logu serwera 2026.5.4 ostrzeżenie `User.ak_groups is deprecated and will be removed in a future version … use User.groups`; źródło: scope mapping „Kubernetes Groups Mapping” w `blueprint-talos-oidc.yaml` (linia 23: `user.ak_groups.all()`) | **średnie** | nie wiadomo, w której wersji `ak_groups` zostanie usunięte (może już 2026.8 lub 2026.11) — jeśli tak, claim `groups` dla „Talos Cluster” (OIDC dla `kubectl`/Headlampa) przestanie działać albo wywoła błąd. Warunek wstępny przed krokiem 1: zweryfikować w notatkach wydań 2026.8 i 2026.11 (sekcja 10, punkt 11) i zmienić na `user.groups.all()` w osobnym pull requeście z weryfikacją claimu (logowanie przez Headlampa lub `kubectl oidc-login`), jeśli zmiana jest bezpieczna w 2026.5.4 |
+| **Nowe ustalenie (2026-12-13, rozwiązane przed krokiem 1: `user.groups.all()`):** w logu serwera 2026.5.4 ostrzeżenie `User.ak_groups is deprecated and will be removed in a future version … use User.groups`; źródło: scope mapping „Kubernetes Groups Mapping” w `blueprint-talos-oidc.yaml` (linia 23: `user.ak_groups.all()`) | **średnie** | nie wiadomo, w której wersji `ak_groups` zostanie usunięte (może już 2026.8 lub 2026.11) — jeśli tak, claim `groups` dla „Talos Cluster” (OIDC dla `kubectl`/Headlampa) przestanie działać albo wywoła błąd. Warunek wstępny przed krokiem 1: zweryfikować w notatkach wydań 2026.8 i 2026.11 (sekcja 10, punkt 11) i zmienić na `user.groups.all()` w osobnym pull requeście z weryfikacją claimu (logowanie przez Headlampa lub `kubectl oidc-login`), jeśli zmiana jest bezpieczna w 2026.5.4 |
 | Zgodność z PostgreSQL 18.4 [niezweryfikowane oficjalnie] | niskie | 2026.5.4 działa na 18.4 od tygodni; bundlowany subchart używa 17.x — brak oficjalnego potwierdzenia dla 18 |
 
 ### 3.4 Kopie zapasowe bazy — problem do usunięcia przed aktualizacją [zweryfikowane, wniosek wysoce prawdopodobny]
@@ -473,6 +489,15 @@ API i ładuje providery.
   przebiegu wykrywania), `System - Object Attributes - User` i `Default - Request flow` (brak plików
   `/blueprints/system/object-attributes-user.yaml` i `/blueprints/default/flow-default-request-flow.yaml` — w 2026.8
   usunięte/przeniesione; osierocone instancje). Nasze 37 blueprintów jest `successful`.
+  **Korekta (po wykonaniu):** to nie były brakujące pliki ani osierocone instancje. Przyczyna wszystkich trzech: stary
+  worker 2026.5.4 w trakcie rolloutu nadal podejmował zadania `apply_blueprint` dla nowej wersji i oznaczał domyślne
+  blueprinty jako `error`. Same nie wracają do `successful`. **Naprawa:** po rolloucie ponowić je z **nowego** workera:
+  `kubectl exec deploy/authentik-stack-worker --namespace authentik --context admin@k8s -- ak shell -c "from authentik.blueprints.models import BlueprintInstance; from authentik.blueprints.v1.tasks import apply_blueprint; [apply_blueprint.send_with_options(args=(i.pk,), rel_obj=i) for i in BlueprintInstance.objects.exclude(status='successful')]"`
+  (polecenie drukuje długi log startowy — filtrować `tail`); po ponowieniu 40/40 `successful`. Ten sam objaw po
+  każdej zmianie odtwarzającej worker (np. nowa ConfigMapa blueprintu): `Embedded Outpost Providers` chwilowo w
+  `error`, naprawiane tym samym poleceniem.
+- Po kroku 1 naprawione osobnymi pull requestami: `user.groups.all()` zamiast `ak_groups` w „Kubernetes Groups
+  Mapping”, `grant_types` dla Grafany i Talosa (2.2a), kafelek Headlamp jako launcher.
 
 ### 6.3 Krok 1 — weryfikacja
 
@@ -491,7 +516,9 @@ Kryteria powodzenia:
 1. Migracje zakończone (`django_migrations` ma nowe wpisy, brak błędów migracji w logach worker/server).
 2. W logach serwera `Loaded application` dla `tekton.dev.home` i `vmui.dev.home`, user agent
    `goauthentik.io/outpost/2026.8.7` (wersja outpostu = wersja serwera).
-3. Blueprinty: zapytanie `status <> 'successful'` z 6.2 zwraca zero wierszy. Uwaga na „Known wrinkle” z AGENTS.md:
+3. Blueprinty: zapytanie `status <> 'successful'` z 6.2 zwraca zero wierszy — **po ponowieniu nieudanych z nowego
+   workera** (6.2a: stary worker w trakcie rolloutu psuje domyślne blueprinty; to oczekiwane, nie regresja).
+   Dla każdego providera OAuth2/OIDC sprawdzić, że `grant_types` jest jawne (2.2a). Uwaga na „Known wrinkle” z AGENTS.md:
    `blueprint-outpost.yaml` może chwilowo być w `error`, jeśli zostanie zastosowany przed blueprintami providerów —
    samo się naprawia przy następnym przebiegu wykrywania; nie poprawiać ręcznie w interfejsie. Diagnozować z poda
    **workera**: `kubectl exec deploy/authentik-stack-worker --namespace authentik --context admin@k8s -- ls /blueprints/mounted/`.
