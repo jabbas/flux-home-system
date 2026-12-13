@@ -31,6 +31,11 @@ data:
           client_id: {{ .Values.oidc.talos.clientId | quote }}
           client_secret: !Env [AUTHENTIK_TALOS_SECRET, "fallback-secret"]
           client_type: confidential
+          # authentik 2026.8 rejects /authorize when the grant is not listed;
+          # the model default is an empty list, so blueprint-created providers allow nothing.
+          grant_types:
+            - authorization_code
+            - refresh_token
           authorization_flow: !Find [authentik_flows.flow, [slug, default-provider-authorization-implicit-consent]]
           invalidation_flow: !Find [authentik_flows.flow, [slug, default-provider-invalidation-flow]]
           redirect_uris:
