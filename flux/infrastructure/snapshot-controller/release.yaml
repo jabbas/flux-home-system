@@ -18,9 +18,6 @@ spec:
   values:
     controller:
       replicaCount: 1
-    resources:
-      requests:
-        cpu: 10m
-        memory: 32Mi
-      limits:
-        memory: 64Mi
+    # Chart 0.3.0 exposes no `resources` value (controller and validatingWebhook have
+    # only image, args, rbac and replicaCount), so the container runs unconstrained.
+    # A previous top-level `resources` block was silently ignored; flate flags it.
