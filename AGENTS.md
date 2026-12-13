@@ -1,6 +1,6 @@
 # AGENTS.md
 
-Talos Kubernetes home lab, GitOps-managed. Ansible bootstraps Proxmox VMs + Talos + Flux once; after that **everything deploys by pushing to `main`** — Flux reconciles from Git. No CI in this repo; lint locally.
+Talos Kubernetes home lab, GitOps-managed. Ansible bootstraps Proxmox VMs + Talos + Flux once; after that **everything deploys by pushing to `main`** — Flux reconciles from Git. The only CI is `.github/workflows/validate.yaml` (`flux-local test` with Helm rendering, on PRs touching `flux/**`); it does not run yamllint or ansible-lint, so lint locally. `.worktrees/` is gitignored scratch for git worktrees.
 
 ## Two-repo layout
 
@@ -135,6 +135,10 @@ Adding a service behind Authentik forwardAuth takes three edits, and missing eit
 1. New blueprint template in `flux/infrastructure/authentik-blueprints/chart/templates/` (copy `blueprint-tekton.yaml`).
 2. **Register the ConfigMap** in `blueprints.configMaps` in `flux/infrastructure/authentik/chart/values.yaml` — the worker mounts only blueprints from that explicit list; unregistered ones render into the cluster and are simply never loaded.
 3. **Add the proxy provider to `blueprint-outpost.yaml`** — that single shared blueprint owns the embedded outpost's provider list, and `attrs.providers` overwrites rather than appends. A provider missing from it is unknown to the outpost and its host returns errors.
+
+**OAuth2/OIDC providers (not proxy) must set `grant_types` explicitly** (e.g. `[authorization_code, refresh_token]`). Since authentik 2026.8 `/authorize` rejects a grant type missing from the provider's list with `invalid_request`, and a blueprint that omits the field gets the empty default — login fails right after the redirect, with no error in the blueprint status. Proxy providers get their grants automatically.
+
+**Upgrade wrinkle:** while an authentik upgrade rolls out, the old worker can still pick up tasks (e.g. `apply_blueprint`) for the new version and mark default blueprints `error` (missing files, missing columns). After the rollout, re-apply them from the new worker: `kubectl -n authentik exec deploy/authentik-stack-worker -- ak shell -c "from authentik.blueprints.models import BlueprintInstance; from authentik.blueprints.v1.tasks import apply_blueprint; [apply_blueprint.send_with_options(args=(i.pk,), rel_obj=i) for i in BlueprintInstance.objects.exclude(status='successful')]"` — this prints a large startup log, so pipe it or ignore it.
 
 Known wrinkle: on a fresh cluster bootstrap `blueprint-outpost.yaml` may apply before the provider blueprints exist, so it lands in `error` until authentik's next discovery pass. It self-heals; don't hand-fix it in the UI. Diagnose blueprints from the **worker** pod (`kubectl -n authentik exec deploy/authentik-stack-worker -- ls /blueprints/mounted/`) — the server pod has no blueprints mounted.
 
