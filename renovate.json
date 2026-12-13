@@ -31,6 +31,12 @@
     {
       "matchDepNames": ["traefik"],
       "groupName": "traefik"
+    },
+    {
+      "description": "Tymczasowo: authentik wymaga aktualizacji po kolei przez każde wydanie główne (2026.5 -> 2026.8 -> 2026.11). Usunąć po kroku 2 planu docs/plans/2026-12-13-authentik-upgrade-design.md.",
+      "matchManagers": ["helmv3"],
+      "matchDepNames": ["authentik"],
+      "allowedVersions": "<2026.9.0"
     }
   ]
 }
