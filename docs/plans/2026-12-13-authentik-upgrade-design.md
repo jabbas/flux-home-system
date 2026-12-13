@@ -188,6 +188,7 @@ rendery `$TMPDIR/opencode/render-<wersja>/`. Repozytorium nie było modyfikowane
 | 2026.11: JIT PostgreSQL wyłączany dla własnego użytkownika bazy [niezweryfikowane] | prawdopodobnie bez wpływu | `jit` jest parametrem ustawialnym przez użytkownika; właściciel bazy `authentik` powinien móc go ustawić. Kontrola w logach migracji |
 | 2026.11.0: regresja — zapis pola `target` odczytanego z API powiązań polityk kończy się błędem 400 [niezweryfikowane] | niskie | dotyczy edycji w interfejsie/API; nasze policy bindings tworzą blueprinty. Kontrola: status blueprintów po kroku 2. Rozważyć czekanie na 2026.11.1 (decyzja w sekcji 13) |
 | 2026.11: podpis tokenów OAuth2/OIDC certyfikatami ML-DSA, niewymuszony [niezweryfikowane] | nie | nic nie zmieniamy |
+| **Nowe ustalenie (2026-12-13):** w logu serwera 2026.5.4 ostrzeżenie `User.ak_groups is deprecated and will be removed in a future version … use User.groups`; źródło: scope mapping „Kubernetes Groups Mapping” w `blueprint-talos-oidc.yaml` (linia 23: `user.ak_groups.all()`) | **średnie** | nie wiadomo, w której wersji `ak_groups` zostanie usunięte (może już 2026.8 lub 2026.11) — jeśli tak, claim `groups` dla „Talos Cluster” (OIDC dla `kubectl`/Headlampa) przestanie działać albo wywoła błąd. Warunek wstępny przed krokiem 1: zweryfikować w notatkach wydań 2026.8 i 2026.11 (sekcja 10, punkt 11) i zmienić na `user.groups.all()` w osobnym pull requeście z weryfikacją claimu (logowanie przez Headlampa lub `kubectl oidc-login`), jeśli zmiana jest bezpieczna w 2026.5.4 |
 | Zgodność z PostgreSQL 18.4 [niezweryfikowane oficjalnie] | niskie | 2026.5.4 działa na 18.4 od tygodni; bundlowany subchart używa 17.x — brak oficjalnego potwierdzenia dla 18 |
 
 ### 3.4 Kopie zapasowe bazy — problem do usunięcia przed aktualizacją [zweryfikowane, wniosek wysoce prawdopodobny]
@@ -203,7 +204,14 @@ rendery `$TMPDIR/opencode/render-<wersja>/`. Repozytorium nie było modyfikowane
   iSCSI (PVC mają 74 dni), a nie zvola z żywą bazą. CloudNativePG raportuje backup jako `completed`, bo z jego punktu
   widzenia migawka powstała. Do potwierdzenia na hoście ZFS (sekcja 10). Dodatkowo w serii brakuje backupów
   2026-09-14, 2026-09-21 i 2026-09-28 (okres migracji).
-- Dlaczego hipoteza jest mocna: zbiór NFS i zvol o tej samej nazwie muszą leżeć w **różnych** zbiorach nadrzędnych
+- **Potwierdzone na hoście ZFS (`pve.home`, `zfs list -t all`, 2026-12-13):** wszystkie migawki serii
+  `authentik-stack-db-weekly-*` leżą na starych zbiorach plikowych NFS (`rpool/k8s/authentik-authentik-stack-db-1`
+  i `-2`, 107 MB i 71,3 MB, ostatnia zmiana danych w tym zbiorze: wrzesień), natomiast żywe woluminy bazy to zvole
+  `rpool/k8s-iscsi/v/authentik-authentik-stack-db-1` (208 MB) i `-2` (189 MB), na których **nie ma ani jednej
+  migawki**. Dodatkowo pierwsza migawka serii (2026-09-07, `restoreSize` 202731Ki) różni się od wszystkich
+  późniejszych (213151Ki) — dokładnie jak przewidywał tani dowód poniżej. Hipoteza jest więc potwierdzona, nie
+  tylko wysoce prawdopodobna.
+- Dlaczego hipoteza była mocna: zbiór NFS i zvol o tej samej nazwie muszą leżeć w **różnych** zbiorach nadrzędnych
   (inaczej utworzenie zvola by się nie powiodło), a właśnie to pozwala sterownikowi NFS migawkować nieaktualny zbiór.
   Trzy niezależne wskaźniki są spójne: sterownik w klasie migawki, ten sam `volumeHandle` i stały `restoreSize`.
   Tani dodatkowy dowód: porównać `restoreSize` migawki z 2026-09-07 z późniejszymi — jeśli pierwsza się różni, a
@@ -619,8 +627,13 @@ Propozycja:
 1. 11 migawek `authentik-stack-db-weekly-*` z klasy NFS — prawdopodobnie bezwartościowe; skasować dopiero po
    potwierdzeniu diagnozy i po pierwszym poprawnym backupie iSCSI (decyzja właściciela). Sprawdzić też, czy
    pozostały zbiór NFS `authentik-authentik-stack-db-*` na hoście ZFS jest jeszcze potrzebny.
-2. Analogiczna kontrola klasy migawek dla innych klastrów CloudNativePG (`firecrawl-firecrawl-stack-db` używa
-   `democratic-csi`; rozmiary migawek tam się zmieniają, więc prawdopodobnie wolumeny są nadal na NFS — do sprawdzenia).
+2. **Ten sam błąd dotyczy `firecrawl-firecrawl-stack-db` (potwierdzone na hoście ZFS, 2026-12-13):** jego migawki
+   leżą na `rpool/k8s/firecrawl-firecrawl-firecrawl-stack-db-1/-2` (zbiory NFS, 13,4 MB), a żywe woluminy to zvole
+   `rpool/k8s-iscsi/v/firecrawl-firecrawl-firecrawl-stack-db-1/-2` (24,5 MB i 24 MB) bez żadnych migawek. Do naprawy tą
+   samą zmianą klasy migawek (osobny pull request w repozytorium aplikacji). Poprawnie działają kopie
+   `homebudget-db` i `homebudget-garage` (migawki bezpośrednio na zvolach iSCSI). Do sprawdzenia: `ibakery-db`
+   (zbiory `rpool/k8s/ibakery-ibakery-db-1/-2` — nie ma jej zvola w `k8s-iscsi`, więc prawdopodobnie nadal NFS i
+   wtedy kopie są poprawne).
 3. Brak providera dla `firecrawl.dev.home` (404 z 2.5) — trzy kroki z AGENTS.md, częściowo w repozytorium
    `jabbas/flux-homeapps`.
 4. Aplikacja `headlamp` bez providera (2.2) — usunąć blueprint aplikacji albo dać Headlampowi własnego providera.
@@ -631,7 +644,7 @@ Propozycja:
 
 | # | Co | Kiedy potrzebne | Kto / narzędzie |
 |---|---|---|---|
-| 1 | Czy migawki klasy NFS obejmują nieaktualny zbiór NFS (`zfs list -t all -o name,used,refer,creation` dla `authentik-authentik-stack-db-*` na `pve.home`, porównanie z zvolem iSCSI) | przed krokiem 0 | człowiek lub `@general` (SSH na host Proxmox) |
+| 1 | ~~Czy migawki klasy NFS obejmują nieaktualny zbiór NFS~~ — **rozstrzygnięte 2026-12-13** (`zfs list -t all` na `pve.home`): tak, migawki leżą na zbiorach NFS, a zvole iSCSI nie mają żadnych migawek (sekcja 3.4) | – | – |
 | 2 | Pełne notatki wydań 2026.8 i 2026.11 („Upgrading” / „Breaking changes”): kolejność wydań, trusted proxy, Base URL, tenanci, RAC, API, CLI | przed krokiem 1 (2026.8) i krokiem 2 (2026.11) | `@webresearcher` (docs.goauthentik.io, sekcja release notes) |
 | 3 | Semantyka `AUTHENTIK_WEB__BASE_URL`: tylko zasila migrację czy nadpisuje ustawienie z interfejsu przy każdym starcie | przed krokiem 1 | `@webresearcher` (dokumentacja konfiguracji) albo `@coder` (kod migracji w tagu `version/2026.8.7` repozytorium goauthentik/authentik) |
 | 4 | Oficjalna zgodność authentik 2026.8/2026.11 z PostgreSQL 18 | przed krokiem 1 | `@webresearcher` (strona wymagań instalacji) |
@@ -640,6 +653,7 @@ Propozycja:
 | 7 | Opcje Renovate `separateMultipleMinor`, `helmUpdateSubChartArchives`, zachowanie po zamknięciu pull requestu „minor” | przed decyzją z sekcji 8, punkt 3 | `@webresearcher` (docs.renovatebot.com) |
 | 8 | Czy zmiana `spec.backup.volumeSnapshot.className` restartuje instancje CloudNativePG | przed krokiem 0 | `@webresearcher` (dokumentacja CloudNativePG 1.31) lub obserwacja w oknie serwisowym |
 | 9 | Pula `podSubnets` w konfiguracji Talos (zakładane 10.244.0.0/16) | tylko jeśli wybrany zostanie wariant 5 | odczyt `bootstrap/patch/` / konfiguracji wygenerowanej |
+| 11 | Kiedy `User.ak_groups` zostanie usunięte w authentik (2026.8? 2026.11?) i czy `user.groups` ma te same znaczenie (grupy bezpośrednie vs dziedziczone) co `ak_groups` w scope mappingu `blueprint-talos-oidc.yaml` | przed krokiem 1 | `@webresearcher` (notatki wydań, sekcja Deprecations) lub `@coder` (kod `authentik/core/models.py` w tagach `version/2026.5.4`, `2026.8.7`, `2026.11.0`) |
 | 10 | Czy migracje bazy authentik startują w entrypoincie lub kontenerze inicjalizującym serwera/workera i czy są serializowane (blokada doradcza PostgreSQL), a nie uruchamiane równolegle przez kilka podów; czy `kubectl cp` działa z obrazem poda CloudNativePG (`tar`) i która ścieżka jest zapisywalna | przed krokiem 1 | `@coder` (szablony chartu `templates/server`, `templates/worker`, kod migracji w tagu `version/2026.8.7`) i `@devops` (próba w podzie) |
 
 ## 11. Ryzyka
