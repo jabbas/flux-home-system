@@ -20,7 +20,7 @@ data:
       labels:
         blueprints.goauthentik.io/instantiate: "true"
     entries:
-      # Proxy provider for forwardAuth with Traefik (admin UI: /admin, /queues)
+      # Proxy provider for forwardAuth with Traefik (admin UI: /admin/queues)
       - model: authentik_providers_proxy.proxyprovider
         id: firecrawl-provider
         identifiers:
@@ -40,6 +40,8 @@ data:
         attrs:
           name: Firecrawl
           icon: {{ .Values.oidc.firecrawl.icon | quote }}
+          # The host root is the Firecrawl API (404 in a browser); the queue board is here.
+          meta_launch_url: https://firecrawl.dev.home/admin/queues
           provider: !Find [authentik_providers_proxy.proxyprovider, [name, "Firecrawl Proxy"]]
 
       # Policy binding for access control
