@@ -20,7 +20,7 @@ data:
           description: "Map user groups to Kubernetes RBAC"
           expression: |
             return {
-              "groups": [group.name for group in user.ak_groups.all()],
+              "groups": [group.name for group in user.groups.all()],
             }
 
       - model: authentik_providers_oauth2.oauth2provider
