@@ -108,6 +108,11 @@ authentik:
     error_reporting:
       enabled: false
     secret_key: env://AUTHENTIK_SECRET_KEY
+    # Base URL of the instance. A system setting since 2026.8 and required to start
+    # from 2026.11. AUTHENTIK_WEB__BASE_URL seeds it on migration. Keep it identical
+    # to AUTHENTIK_HOST below and authentik_host in blueprint-outpost.yaml.
+    web:
+      base_url: https://authentik.dev.home
     postgresql:
       host: env://host
       name: env://dbname
@@ -142,7 +147,10 @@ authentik:
       - authentik-blueprints-outpost
 
   server:
-    replicas: 2
+    # Temporarily 1 (normally 2) while upgrading across major releases: with
+    # maxSurge 2 two new server pods would start together and both run the database
+    # migrations. Restore to 2 once the upgrade steps are verified.
+    replicas: 1
     resources:
       requests:
         cpu: 100m
