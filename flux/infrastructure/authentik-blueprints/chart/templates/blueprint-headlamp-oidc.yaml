@@ -19,5 +19,8 @@ data:
         attrs:
           name: Headlamp
           icon: {{ .Values.oidc.headlamp.icon | quote }}
-          provider: !Find [authentik_providers_oauth2.oauth2provider, [name, "Talos Cluster"]]
+          # Launcher tile only. Headlamp authenticates with the "Talos Cluster" OAuth2
+          # provider, which is bound to the talos-cluster application - a provider can
+          # belong to only one application, so none is set here.
+          meta_launch_url: https://headlamp.dev.home/
 {{- end }}
