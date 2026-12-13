@@ -142,6 +142,7 @@ authentik:
       - authentik-blueprints-victoria-metrics
       - authentik-blueprints-grafana
       - authentik-blueprints-tekton
+      - authentik-blueprints-firecrawl
       # Wspólny blueprint outpostu — musi być zamontowany, inaczej lista
       # providerów embedded outpostu nie jest zarządzana przez GitOps.
       - authentik-blueprints-outpost

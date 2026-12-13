@@ -1,0 +1,54 @@
+{{/*
+  Wpis outpostu jest w blueprint-outpost.yaml (attrs.providers NADPISUJE listę —
+  provider spoza niej nie działa w forwardAuth). ConfigMapa musi być
+  zarejestrowana w blueprints.configMaps w
+  flux/infrastructure/authentik/chart/values.yaml.
+  Middleware forwardAuth i trasa /outpost.goauthentik.io (callback) leżą w
+  repozytorium flux-homeapps: applications/firecrawl/chart/templates/ingress.yaml.
+*/}}
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: {{ include "authentik-blueprints.fullname" . }}-firecrawl
+  labels:
+    {{- include "authentik-blueprints.componentLabels" (dict "context" . "component" "firecrawl") | nindent 4 }}
+data:
+  firecrawl.yaml: |
+    version: 1
+    metadata:
+      name: Firecrawl Admin Proxy Setup
+      labels:
+        blueprints.goauthentik.io/instantiate: "true"
+    entries:
+      # Proxy provider for forwardAuth with Traefik (admin UI: /admin, /queues)
+      - model: authentik_providers_proxy.proxyprovider
+        id: firecrawl-provider
+        identifiers:
+          name: Firecrawl Proxy
+        attrs:
+          authorization_flow: !Find [authentik_flows.flow, [slug, default-provider-authorization-implicit-consent]]
+          invalidation_flow: !Find [authentik_flows.flow, [slug, default-provider-invalidation-flow]]
+          external_host: https://firecrawl.dev.home
+          mode: forward_single
+          access_token_validity: hours=24
+
+      # Application
+      - model: authentik_core.application
+        id: firecrawl-app
+        identifiers:
+          slug: firecrawl
+        attrs:
+          name: Firecrawl
+          icon: {{ .Values.oidc.firecrawl.icon | quote }}
+          provider: !Find [authentik_providers_proxy.proxyprovider, [name, "Firecrawl Proxy"]]
+
+      # Policy binding for access control
+      - model: authentik_policies.policybinding
+        identifiers:
+          order: 0
+          target: !Find [authentik_core.application, [slug, firecrawl]]
+          group: !Find [authentik_core.group, [name, firecrawl-admins]]
+        attrs:
+          enabled: true
+          negate: false
+          timeout: 30
