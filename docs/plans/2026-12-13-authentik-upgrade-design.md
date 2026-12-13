@@ -348,6 +348,16 @@ drugą, niezależną od zrzutu logicznego, kopię.
    użytkownika). Wymaga osobnego krótkiego planu (`@devops`). Dodatkowo, tanio: `zfs list -t snapshot` dla zvola
    `authentik-authentik-stack-db-*` na `pve.home` (sekcja 10, punkt 1). Przypomnienie: podstawą rollbacku pozostaje
    zrzut logiczny; migawka iSCSI jest drugą, niezależną kopią.
+   **Wykonane 2026-12-13:** klasa zmieniona (pull request w repozytorium głównym), pody bazy bez restartu (zmiana
+   `spec.backup` nie restartuje instancji); backup testowy `authentik-stack-db-test-iscsi` `completed`,
+   `RESTORESIZE 2Gi`, klasa `democratic-csi-iscsi`, migawka widoczna na hoście jako
+   `rpool/k8s-iscsi/v/authentik-authentik-stack-db-2@snapshot-…` (189 MB). Test odtworzenia zrobiony w **tym samym**
+   namespace `authentik` (Cluster `authentik-restore-test`, 1 instancja, `bootstrap.recovery.volumeSnapshots`), a nie w
+   osobnym namespace, bo VolumeSnapshot musi leżeć w namespace nowego Clustera. Dane identyczne z produkcją
+   (4 użytkowników, 37/37 blueprintów, 717 migracji, 164 MB, 5 aplikacji). Cluster testowy usunięty; pozostał po nim
+   wolumen `pvc-27452390-…` w stanie `Released` (reclaim policy `Retain`) — do ręcznego sprzątnięcia. Ten sam błąd
+   naprawiony dla bazy firecrawl (osobny pull request w repozytorium aplikacji; backup testowy
+   `firecrawl-stack-db-test-iscsi` `completed`, `RESTORESIZE 1Gi`).
 6. Pierwsza prawdziwa migawka z `ScheduledBackup` (poniedziałek 02:00) po zmianie klasy: `restoreSize` ma być
    równy rozmiarowi wolumenu (2Gi), nie 213151Ki — to dalszy sygnał, że klasa trafia do zvola; kontrola na bieżąco,
    nie blokuje kroku 1, jeśli test odtworzenia z punktu 5 przeszedł.
