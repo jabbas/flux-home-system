@@ -12,6 +12,6 @@ resources:
   - victoria-metrics.yaml
   - cloudnativepg.yaml
   - authentik.yaml
-  - grafana.yaml
+  - grafana-community.yaml
   - tekton.yaml
   - jabbas.yaml
