@@ -1,0 +1,12 @@
+---
+# The grafana/helm-charts repository is deprecated; the Grafana chart now lives in
+# the grafana-community project and is published as an OCI chart.
+apiVersion: source.toolkit.fluxcd.io/v1
+kind: HelmRepository
+metadata:
+  name: grafana-community
+  namespace: flux-system
+spec:
+  interval: 24h
+  type: oci
+  url: oci://ghcr.io/grafana-community/helm-charts
