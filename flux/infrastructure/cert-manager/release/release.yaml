@@ -1,0 +1,103 @@
+---
+apiVersion: helm.toolkit.fluxcd.io/v2
+kind: HelmRelease
+metadata:
+  name: cert-manager
+  namespace: cert-manager
+spec:
+  interval: 30m
+  timeout: 15m
+  releaseName: cert-manager
+
+  install:
+    remediation:
+      # Bez limitu: na swiezym klastrze CRD PrometheusRule i ServiceMonitor
+      # (prometheus-operator-crds w victoria-metrics) moga pojawic sie w
+      # odstepie; przy limicie 3 HelmRelease moglby utknac. Prawdziwy blad
+      # dalej widac jako HelmRelease nie-Ready. Precedens:
+      # generated-secrets-operator/release.yaml.
+      retries: -1
+
+  upgrade:
+    remediation:
+      retries: 3
+
+  chart:
+    spec:
+      chart: cert-manager
+      version: "v1.22.0"
+      reconcileStrategy: ChartVersion
+      sourceRef:
+        kind: HelmRepository
+        name: cert-manager
+        namespace: flux-system
+
+  values:
+    crds:
+      # CRD renderowane przez chart, wiec Helm je tez aktualizuje ...
+      enabled: true
+      # ... i zostawia przy uninstallu/remediacji (helm.sh/resource-policy: keep),
+      # razem ze wszystkimi Certificate i ClusterIssuer.
+      keep: true
+
+    global:
+      leaderElection:
+        # Domyslnie kube-system; wszystkie obiekty komponentu trzymamy u siebie.
+        namespace: cert-manager
+
+    # Jedna replika kazdego komponentu, bez PodDisruptionBudget: certyfikaty
+    # 90 dni z odnowieniem 30 dni przed koncem, wiec minuty niedostepnosci przy
+    # restarcie wezla niczego nie psuja, a PDB przy 1 replice blokowalby
+    # drenowanie wezla przy aktualizacji Talosa.
+    replicaCount: 1
+
+    # Skasowanie Certificate nie kasuje jego Secretu: przy wycofaniu albo awarii
+    # Traefik dalej serwuje certyfikat do konca waznosci.
+    enableCertificateOwnerRef: false
+
+    extraArgs:
+      # Bez ingress-shim: adnotacje cert-manager.io/* na Ingressach nic nie robia.
+      # Jedyna droga do certyfikatu to jawny Certificate (design D5).
+      - --controllers=*,-ingress-shim
+
+    resources:
+      requests:
+        cpu: 10m
+        memory: 64Mi
+      limits:
+        memory: 256Mi
+
+    webhook:
+      replicaCount: 1
+      resources:
+        requests:
+          cpu: 10m
+          memory: 32Mi
+        limits:
+          memory: 128Mi
+
+    cainjector:
+      replicaCount: 1
+      resources:
+        requests:
+          cpu: 10m
+          memory: 64Mi
+        limits:
+          memory: 256Mi
+
+    startupapicheck:
+      resources:
+        requests:
+          cpu: 10m
+          memory: 32Mi
+        limits:
+          memory: 64Mi
+
+    # Scrapowane przez vmagent: operator VictoriaMetrics konwertuje ServiceMonitor
+    # (konwerter wlaczony, vmagent selectAllByDefault). CRD pochodzi z
+    # prometheus-operator-crds w Kustomization victoria-metrics - patrz komentarz
+    # w kustomization.yaml tego katalogu.
+    prometheus:
+      enabled: true
+      servicemonitor:
+        enabled: true

@@ -1,0 +1,12 @@
+---
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: cert-manager
+  labels:
+    # Chart cert-managera (controller, webhook, cainjector, startupapicheck)
+    # deklaruje non-root, seccomp RuntimeDefault, allowPrivilegeEscalation false.
+    # Naruszenie profilu = glosny blad instalacji, nie cichy.
+    pod-security.kubernetes.io/enforce: restricted
+    pod-security.kubernetes.io/audit: restricted
+    pod-security.kubernetes.io/warn: restricted
