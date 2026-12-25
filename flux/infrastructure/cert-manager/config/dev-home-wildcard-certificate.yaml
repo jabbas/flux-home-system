@@ -1,0 +1,30 @@
+---
+# Domyslny certyfikat traefik-internal dla wszystkich hostow *.dev.home.
+# Ingressy nie maja spec.tls ani adnotacji cert-managera (design D5).
+# Odnawiany 30 dni przed koncem; Traefik przeladowuje Secret sam.
+# ECDSA P-384 jawnie: polityka kryptograficzna wlasciciela wyklucza nowe
+# klucze tylko na 256-bitowym ECC; P-384 jest tez domyslne w 1.22, jawna
+# wartosc chroni przed zmiana domyslnych. Jedyne miejsce z algorytmem liscia
+# (crypto-agility; design D1 i "Zgodnosc z polityka kryptograficzna").
+# Apeks dev.home: jest w SAN starego certyfikatu (warunek stary <= nowy, D4).
+apiVersion: cert-manager.io/v1
+kind: Certificate
+metadata:
+  name: dev-home-wildcard
+  namespace: traefik-system
+spec:
+  secretName: dev-home-wildcard-tls
+  issuerRef:
+    group: cert-manager.io
+    kind: ClusterIssuer
+    name: jabbas-dev-home-ca
+  commonName: "*.dev.home"
+  dnsNames:
+    - "*.dev.home"
+    - "dev.home"
+  duration: 2160h
+  renewBefore: 720h
+  privateKey:
+    algorithm: ECDSA
+    size: 384
+    rotationPolicy: Always
