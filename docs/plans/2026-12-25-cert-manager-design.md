@@ -2,7 +2,8 @@
 
 Data: 2026-12-25
 Status: zatwierdzony do planu wdrożenia. D3 rozstrzygnięte 2026-12-25 przez Grzegorza
-(wariant B2). Dwie rundy przeglądu `@reviewer` uwzględnione.
+(wariant B2). Trzy rundy przeglądu `@reviewer` uwzględnione; dostosowany do polityki
+kryptograficznej właściciela (2026-12-25).
 
 ## Cel
 
@@ -33,11 +34,22 @@ kluczy (PKI, public key infrastructure) samego Talosa.
   `flux/infrastructure/traefik/dev-home-default-certificate.yaml`, wystawiony ręcznie
   przez prywatny urząd certyfikacji (CA, certificate authority) `jabbas-ca`.
 - **Żaden Ingress w obu repozytoriach nie ma `spec.tls`, nie ma też żadnego
-  `IngressRoute`.** Hosty `*.dev.home` w repo: `authentik`, `grafana`, `headlamp`,
-  `tekton`, `vmui`, `firecrawl` — wszystkie jednopoziomowe; wszystkie dostają
-  certyfikat domyślny Traefika. Publiczne `*.jabbas.eu` idą przez Cloudflare (TLS
+  `IngressRoute`.** Hosty `*.dev.home` (żywe Ingressy na `traefik-internal`, odczyt
+  2026-12-25, zgodne z repo): `authentik`, `firecrawl`, `grafana`, `headlamp`,
+  `httpbin` (`flux-homeapps/demos/httpbin.yaml`), `tekton`, `vmui` — siedem, wszystkie
+  jednopoziomowe; wszystkie dostają certyfikat domyślny Traefika. Publiczne `*.jabbas.eu` idą przez Cloudflare (TLS
   kończy się na krawędzi Cloudflare, tunel `cloudflared` dostarcza HTTP do
   `traefik-external`, który nie ma TLS w ogóle).
+- **Obecny certyfikat Traefika wygasł** (odczyt `openssl s_client` 2026-12-25 przez
+  `10.1.200.1:443`): `CN=dev.home`, SAN `DNS:dev.home, DNS:*.dev.home`, klucz RSA
+  8192, wystawca `jabbas-ca`, `notAfter` **2026-12-24 21:34:21 GMT**. Każdy klient
+  weryfikujący `*.dev.home` (OIDC apiservera, Grafana przez Authentik, Headlamp,
+  przeglądarki) dostaje dziś błąd wygaśnięcia. Skutki dla planu: (1) rollback do
+  starego SealedSecretu **nie istnieje** — revert przełączenia wraca na wygasły
+  certyfikat; (2) SAN zawiera apeks `dev.home`, więc nowy `Certificate` musi mieć
+  `dnsNames: ["*.dev.home", "dev.home"]` (warunek pokrycia SAN, D4); (3) przed
+  wdrożeniem cert-managera potrzebny jest **doraźny ręczny certyfikat** — decyzja i
+  wykonanie Grzegorza, poza tym planem (patrz „Etapy i zgody").
 - `jabbas-ca`: klucz RSA 4096, podpis SHA-512, `CN=jabbas-ca, O=Jabbas, L=Cracow,
   ST=Malopolska, C=PL`, ważny 2023-11-26 → **2033-11-25 20:12:17 GMT**.
 - **Klucz prywatny `jabbas-ca` jest w OPNsense** (System → Trust → Authorities) —
@@ -47,7 +59,11 @@ kluczy (PKI, public key infrastructure) samego Talosa.
   w kontenerze Jarvisa) i w kilku miejscach tego repo (inwentaryzacja niżej).
 - Sealed Secrets: klucz przywracany przy bootstrapie z
   `bootstrap/provision/00_sealed_secrets-secret.yaml.age`, nigdy nie regenerowany.
-  Kontroler: HelmRelease `sealed-secrets-controller` w `kube-system`.
+  Kontroler: HelmRelease `sealed-secrets-controller` w `kube-system`; jego publiczny
+  certyfikat to RSA 4096 (odczyt 2026-12-25). Ten plik `.age` (oraz
+  `bootstrap/provision/04_flux_secret.yaml.age` i `bootstrap/patch/provision-secret.yaml.age`)
+  jest zaszyfrowany age do odbiorcy `ssh-ed25519` — patrz „Zgodność z polityką
+  kryptograficzną".
 - Reflector replikuje sekrety między namespace'ami (`shared-secrets/jabbas-ca.yaml`
   → `grafana`, `ci`, `homebudget`).
 - Metryki: operator VictoriaMetrics z konwerterem Prometheus włączonym
@@ -63,9 +79,9 @@ kluczy (PKI, public key infrastructure) samego Talosa.
 ## Inwentaryzacja ręcznie zarządzanego materiału TLS/CA
 
 Przeszukane: `flux-home-system` (całe), `flux-homeapps` (lokalny klon),
-`opencode-jarvis`. Stan żywego klastra (sekrety `kubernetes.io/tls` spoza Git,
-certyfikaty webhooków, obecny certyfikat Traefika) **nie jest zweryfikowany** —
-potwierdza go Zadanie 0 planu.
+`opencode-jarvis`. Obecny certyfikat Traefika odczytany 2026-12-25 (wygasły, wyżej).
+Pozostały stan żywego klastra (sekrety `kubernetes.io/tls` spoza Git, certyfikaty
+webhooków) **nie jest zweryfikowany** — potwierdza go Zadanie 0 planu.
 
 | # | Co | Gdzie | Rodzaj | Rozstrzygnięcie |
 |---|---|---|---|---|
@@ -89,9 +105,9 @@ kolejnych konsumentów (Garage) i zasada „nowy certyfikat = `Certificate` w re
 ## Czy w ogóle budować (alternatywa „nie dodawaj")
 
 **Wariant 0 — zostawić ręczny SealedSecret.** Zero nowych komponentów. Koszt: ręczna
-ceremonia przy każdym wygaśnięciu (data nieznana — Zadanie 0 ją odczyta), żadnego
-alertu przed wygaśnięciem, każdy przyszły konsument (Garage) i tak wymusi
-cert-managera.
+ceremonia przy każdym wygaśnięciu, żadnego alertu przed wygaśnięciem — co właśnie
+się zmaterializowało: certyfikat wygasł 2026-12-24 bez żadnego sygnału. Każdy
+przyszły konsument (Garage) i tak wymusi cert-managera.
 
 **Rozstrzygnięcie:** budujemy, bo właściciel postawił W1–W3 jako cel, a Garage
 i tak będzie go wymagał. Budujemy **minimalnie**: jeden chart, jeden `ClusterIssuer`,
@@ -120,15 +136,19 @@ jeden `Certificate`, bez trust-managera, bez ACME, bez ingress-shim.
 **Zmiany 1.22 względem 1.21, które nas dotyczą:**
 
 - Domyślna krzywa ECDSA (Elliptic Curve Digital Signature Algorithm) zmieniła się
-  z P-256 na P-384. **`Certificate` ustawia jawnie `algorithm: ECDSA, size: 256`**:
-  P-256 to najszerzej obsługiwana krzywa w TLS (każda przeglądarka, Go, OpenSSL,
-  Apple), daje krótszy handshake, a jawna wartość uniezależnia nas od kolejnych
-  zmian domyślnych (#2). Siła P-256 (ok. 128 bitów) wystarcza dla liścia
-  odnawianego co 60 dni; pośredni CA jest P-384.
+  z P-256 na P-384. **`Certificate` ustawia jawnie `algorithm: ECDSA, size: 384`**:
+  polityka kryptograficzna właściciela (sekcja „Zgodność z polityką
+  kryptograficzną") wyklucza nowe wdrożenia oparte wyłącznie na 256-bitowym ECC.
+  P-384 jest też domyślne w 1.22, więc jawne ustawienie niczego nie odwraca — tylko
+  uniezależnia nas od kolejnych zmian domyślnych (#2) i trzyma algorytm w jednym
+  miejscu. Pośredni CA także jest P-384. Zgodność klientów: P-384 obsługują Go
+  `crypto/x509`/`crypto/tls` (apiserver, Grafana, Headlamp), OpenSSL, Apple Security
+  framework i współczesne przeglądarki; potwierdza to ceremonia (liście testowe P-384)
+  i test konsumentów po przełączeniu.
 - Certyfikaty z kluczem ECDSA/Ed25519 nie dostają już `key encipherment` w
   key usage. Bez znaczenia dla TLS z ECDHE — tak wygląda poprawny certyfikat ECDSA.
 - Webhook waliduje ostrzej (duplikaty `dnsNames`/`ipAddresses`, `renewBefore`,
-  `literalSubject`). Nasz `Certificate` ma jeden `dnsNames`, `renewBefore` (30 dni)
+  `literalSubject`). Nasz `Certificate` ma dwa różne `dnsNames`, `renewBefore` (30 dni)
   mniejsze niż `duration` (90 dni) i nie używa `literalSubject`. Walidacja renderu
   (`flux-local` w CI, lokalnie `flux-local` albo `flate`) nie uruchamia webhooka — ewentualne odrzucenie wyjdzie dopiero przy reconcile PR 3
   jako czerwona Kustomization (głośno, bez wpływu na Traefika, który jeszcze nie
@@ -293,8 +313,9 @@ zapasowe…").
 Nowy `Certificate` `dev-home-wildcard` w `traefik-system`, Secret
 **`dev-home-wildcard-tls`** (inna nazwa niż dotychczasowa):
 
-- `dnsNames: ["*.dev.home"]`, `commonName: "*.dev.home"` tylko dla czytelności
-  (klienci ignorują CN, gdy jest SAN — Subject Alternative Name).
+- `dnsNames: ["*.dev.home", "dev.home"]`, `commonName: "*.dev.home"` tylko dla
+  czytelności (klienci ignorują CN, gdy jest SAN — Subject Alternative Name). Apeks
+  `dev.home` jest w SAN obecnego certyfikatu (odczyt 2026-12-25), więc zostaje.
   **Warunek pokrycia SAN (stary ⊆ nowy):** każda nazwa z SAN obecnego certyfikatu
   (odczyt w Zadaniu 0) musi być pokryta przez SAN nowego — wprost albo przez
   `*.dev.home`, który pokrywa dokładnie jeden poziom (`grafana.dev.home` tak; apeks
@@ -302,8 +323,19 @@ Nowy `Certificate` `dev-home-wildcard` w `traefik-system`, Secret
   dopisujemy do `dnsNames`; nazwa spoza `dev.home` oznacza stop i decyzję (pośredni
   nie podpisze jej skutecznie).
 - `duration: 2160h` (90 dni), `renewBefore: 720h` (30 dni) — jawnie.
-- `privateKey: {algorithm: ECDSA, size: 256, rotationPolicy: Always}` — uzasadnienie
-  krzywej w D1; nowy klucz przy każdym odnowieniu.
+- `privateKey: {algorithm: ECDSA, size: 384, rotationPolicy: Always}` — uzasadnienie
+  krzywej w D1 i w „Zgodność z polityką kryptograficzną"; nowy klucz przy każdym
+  odnowieniu. To **jedyne miejsce**, gdzie ustawiony jest algorytm liścia
+  (crypto-agility: zmiana algorytmu = edycja jednego pliku i odnowienie).
+
+**Stan na 2026-12-25: obecny certyfikat już wygasł** (Kontekst). Model „obok →
+przełączenie → sprzątanie" zostaje, ale rollback do `dev-home-default-certificate`
+działa tylko wtedy, gdy ten Secret zawiera ważny certyfikat. Dlatego przed PR 4
+(przełączeniem) wymagamy jednego z dwóch: albo Grzegorz doraźnie wystawił ręcznie
+nowy liść do `dev-home-default-certificate` (dawną drogą, już z kluczem P-384 zgodnie
+z polityką), albo świadomie przyjmuje przełączenie **bez** rollbacku do starego
+certyfikatu (rollback = ścieżka awaryjna niżej). Doraźny certyfikat to działanie
+poza tym planem, nie nowy mechanizm — znika w kroku 3 razem z SealedSecretem.
 
 Trzy kroki, każdy osobnym PR:
 
@@ -312,14 +344,14 @@ Trzy kroki, każdy osobnym PR:
 2. **Przełączenie** — `tlsStore.default.defaultCertificate.secretName:
    dev-home-wildcard-tls`. Traefik przeładowuje konfigurację dynamicznie (provider
    Kubernetes CRD obserwuje Secrety), bez restartu podów. Stary SealedSecret dalej
-   istnieje — rollback = revert jednej linii.
+   istnieje — rollback = revert jednej linii (o ile stary Secret jest ważny, wyżej).
 3. **Sprzątanie** — usunięcie `dev-home-default-certificate.yaml`. **Bramka
    sprzątania:**
    dopiero gdy (a) `notAfter` starego certyfikatu jest zapisany w opisie PR,
-   (b) wymuszone odnowienie nowego certyfikatu przeszło i Traefik podjął nowy
-   Secret bez restartu, (c) minęły 24 h bez błędów `x509`. Wymuszone odnowienie
-   zamiast czekania 60 dni na pierwsze automatyczne — dowodzi tej samej ścieżki,
-   a czekanie mogłoby wypaść po `notAfter` starego certyfikatu i odebrać rollback.
+   (b) wymuszone odnowienie nowego certyfikatu (`cmctl renew`) przeszło i Traefik
+   podjął nowy Secret bez restartu, (c) minęły 24 h bez błędów `x509`. Jedna droga:
+   **`cmctl renew` jest wymagany** (#13) — czekanie 60 dni na pierwsze automatyczne
+   odnowienie odsuwa sprzątanie, a dowodzi tej samej ścieżki.
 
 **Rollback po kroku 3 i ścieżka awaryjna.** Revert kroku 3 odtwarza stary
 SealedSecret, ale to rollback tylko do `notAfter` starego certyfikatu. Po tej dacie
@@ -421,6 +453,69 @@ najpierw diagnoza (status `VMRule`, logi operatora), potem ewentualnie jawne
 Nazwy metryk i etykiet są weryfikowane w VictoriaMetrics: `up` w Zadaniu 1 planu,
 `certmanager_certificate_*` po wystawieniu pierwszego `Certificate` (Zadanie 4).
 
+## Zgodność z polityką kryptograficzną
+
+Źródło: handoff Grzegorza „zabezpieczenie infrastruktury po ujawnieniach w
+kryptoanalizie" (stan wiedzy 2026-12-25), tylko część dotycząca homelabu. Fakty z
+handoffu są **danymi wejściowymi od właściciela, niezweryfikowanymi niezależnie**.
+Reguły, które dotyczą tego projektu:
+
+- nic nowego wyłącznie na 256-bitowym ECC (P-256, X25519, Ed25519); okres przejściowy
+  P-384 albo RSA-3072, docelowo ML-KEM/ML-DSA;
+- nowe certyfikaty z cert-managera: `privateKey: {algorithm: ECDSA, size: 384,
+  rotationPolicy: Always}`;
+- wymiana kluczy w TLS: hybryda `X25519MLKEM768` tam, gdzie się da;
+- według handoffu Chrome i Edge od 2027-03-15 przestają ufać łańcuchom z kluczem CA
+  ECDSA P-256 (**niezweryfikowane**, czy dotyczy także prywatnych rootów dodanych
+  ręcznie do magazynu zaufania);
+- sekrety w Git zaszyfrowane age/SOPS z X25519 traktować jako potencjalnie ujawnione
+  w przyszłości („harvest now, decrypt later");
+- crypto-agility: algorytm i rozmiar jako parametr w jednym miejscu, nie rozproszone.
+
+**Łańcuch po wdrożeniu:**
+
+| Element | Klucz | Skąd | Uwagi |
+|---|---|---|---|
+| Root `jabbas-ca` | RSA 4096, podpis SHA-512 | istniejący (OPNsense) | Według handoffu RSA-4096 jest bezpieczne; rotacja przed 2033 zostaje z powodu daty ważności, nie algorytmu |
+| Pośredni `jabbas-dev-home-ca` | ECDSA P-384, podpis roota SHA-512 | ceremonia (D3) | |
+| Liść `*.dev.home` | ECDSA P-384, `rotationPolicy: Always` | `Certificate` `dev-home-wildcard` | Jedyne miejsce, gdzie ustawiony jest algorytm liścia |
+
+**Żaden klucz CA w łańcuchu nie jest P-256**, więc termin Chrome/Edge z 2027-03-15
+nie dotyczy tego łańcucha niezależnie od tego, czy obejmuje prywatne rooty. Dla
+porównania obecny liść jest RSA 8192 — zgodny z polityką, ale wygasły.
+
+**Sealed Secrets.** Według handoffu kontroler sealed-secrets używa RSA; odczyt
+2026-12-25 potwierdza, że publiczny certyfikat kontrolera to RSA 4096 (Zadanie 0 planu
+powtarza odczyt). W repo nie ma SOPS (`grep` 2026-12-25, poza `docs/` i
+`gotk-components.yaml`, gdzie SOPS występuje tylko w CRD Fluxa). Klucz pośredniego
+trafia do repo **wyłącznie jako SealedSecret** (zaszyfrowany kluczem RSA 4096
+kontrolera). **Ale:** sam klucz prywatny sealed-secrets leży w Git jako
+`bootstrap/provision/00_sealed_secrets-secret.yaml.age`, zaszyfrowany age do odbiorcy
+`ssh-ed25519` (czyli X25519) — to dokładnie przypadek „harvest now" z handoffu.
+Ktoś z kopią historii repo i przyszłym atakiem na X25519 odszyfruje klucz
+sealed-secrets, a nim każdy SealedSecret, w tym klucz pośredniego. Ograniczenie nazw
+zawęża skutek do `*.dev.home` (dlatego pośredni, nie root, D3). Ponowne
+zaszyfrowanie nie chroni historii; to dług poza tym planem (niżej), bez nowego
+komponentu tutaj.
+
+**Wymiana kluczy (post-quantum).** Stan odczytany 2026-12-25: w klastrze nie ma
+żadnego `TLSOption` (`kubectl get tlsoptions.traefik.io --all-namespaces` → brak
+zasobów), w repo nie ma `curvePreferences`; Traefik działa w wersji chartu 43.2.0
+(aplikacja v3.8.1) na obu instancjach (repo na tej gałęzi pokazuje jeszcze 41.0.2 —
+gałąź jest oparta na starszym `main`). `openssl s_client -groups X25519MLKEM768` na
+`10.1.200.1:443` (`grafana.dev.home`) i na `kube.home:6443` wynegocjował
+`X25519MLKEM768` (TLS 1.3) — domyślne ustawienia Go w Traefiku i apiserverze dają
+hybrydę bez konfiguracji. To fakt do opisu PR 1, **nie kryterium akceptacji
+cert-managera**: cert-manager nie wpływa na wymianę kluczy, tylko na klucz
+certyfikatu. Ten plan nie dodaje żadnego `TLSOption` ani komponentu post-quantum.
+
+**Poza tym łańcuchem (odczyt 2026-12-25, do osobnych zadań):** CA Kubernetesa
+generowane przez Talosa (`O=kubernetes`, wystawca certyfikatu apiservera na
+`kube.home:6443`) i sam certyfikat apiservera mają klucze **ECDSA P-256**. To łamie
+regułę „nic nowego na P-256" przy następnej rotacji PKI Talosa i — jeśli termin
+Chrome dotyczy prywatnych CA — nie ma znaczenia dla `kubectl`/`talosctl` (to nie
+przeglądarki). Patrz dług.
+
 ## Ryzyka
 
 | Ryzyko | Skutek | Ograniczenie |
@@ -430,7 +525,9 @@ Nazwy metryk i etykiet są weryfikowane w VictoriaMetrics: `up` w Zadaniu 1 plan
 | Pośredni CA wygasa z rootem 2033-11-24; CA Issuer wystawia liście dłuższe niż CA | Po ok. 2033-08-26 nowe liście przeżywają łańcuch | Alert `JabbasCaRotationDue` od 2033-08-01 (D7); właściciel: Grzegorz |
 | Wyciek klucza pośredniego (etcd, klucz sealed-secrets) | Fałszywe certyfikaty `*.dev.home` | Ograniczenie nazw; zakres `strict` SealedSecretu |
 | Wyciek klucza roota przy ceremonii | Podrobienie dowolnej domeny | Eksport prosto do katalogu tymczasowego poza iCloud i Time Machine, skasowanie po podpisie, kontrola historii/schowka (D3) |
-| Stary certyfikat wygasa przed sprzątaniem albo rollbackiem | Revert kroku 3 nic nie daje | Bramka sprzątania + ścieżka awaryjna (D4) |
+| Stary certyfikat wygasa przed sprzątaniem albo rollbackiem — **zmaterializowane 2026-12-24** | Revert przełączenia albo sprzątania wraca na wygasły certyfikat | Doraźny ręczny certyfikat (decyzja Grzegorza, D4) albo świadome przełączenie bez rollbacku; bramka sprzątania + ścieżka awaryjna (D4) |
+| Klucz sealed-secrets w Git zaszyfrowany age/`ssh-ed25519` (X25519) | Przyszłe złamanie X25519 + kopia historii repo = odszyfrowanie wszystkich SealedSecretów, w tym klucza pośredniego | Ograniczenie nazw pośredniego do `dev.home`; rotacja i ponowne zaszyfrowanie — dług poza planem |
+| Klient nie obsługuje ECDSA P-384 | Błąd TLS u starego urządzenia | P-384 obsługują Go, OpenSSL, Apple i współczesne przeglądarki; liście testowe P-384 w ceremonii; test konsumentów po przełączeniu (Zadanie 5) |
 | vmalert nie ładuje reguł z `cert-manager` (selektory, zmiana domyślnej wartości chartu `vm-stack`) | Wszystkie alerty z D7 milczą bez błędu | Kryterium akceptacji: grupy widoczne w `/api/v1/rules` vmalerta (D7), powtarzane po każdej aktualizacji `vm-stack` |
 | Świeży bootstrap: certyfikat pojawia się po `victoria-metrics` | Minuty bez zaufanego TLS na `*.dev.home` | Akceptowalne, opisane w D2 |
 | Usunięcie Kustomization z żywymi obiektami | Prune całego inwentarza | Reguła z AGENTS.md: `prune: false` + `deletionPolicy: Orphan` osobnym, już zreconcilowanym commitem — gdy celem jest zachowanie obiektów |
@@ -440,7 +537,8 @@ Nazwy metryk i etykiet są weryfikowane w VictoriaMetrics: `up` w Zadaniu 1 plan
 
 | Etap | PR | Zawartość | Kto / status |
 |---|---|---|---|
-| 0 | — | Odczyty: obecny certyfikat (wystawca, `notAfter`, SAN), hosty, sekrety TLS spoza Git, weryfikacja chartu `v1.22.0` | Jarvis (odczyty, `helm show`/`helm template` na serwerze), selektory vmalert |
+| — | — | **Doraźny ręczny certyfikat** do `dev-home-default-certificate` (obecny wygasł 2026-12-24) | **Decyzja i wykonanie: Grzegorz**, poza tym planem; od niej zależy, czy przełączenie ma rollback (D4) |
+| 0 | — | Odczyty: obecny certyfikat (wystawca, `notAfter`, SAN, algorytm), hosty, sekrety TLS spoza Git, weryfikacja chartu `v1.22.0`, selektory vmalert, algorytmy łańcuchów i wymiana kluczy, klucz sealed-secrets | Jarvis (odczyty, `helm show`/`helm template` na serwerze); odczyt wartości Secretów tylko z [ZGODA] |
 | 1a | PR 1 | `cert-manager-release` + HelmRepository + alerty | Jarvis przygotowuje, **merge: Grzegorz** |
 | 1b | PR 2 | Ceremonia pośredniego CA (B2), SealedSecret, `ClusterIssuer`, reguła rotacji, `cert-manager-config` | **Decyzja podjęta (B2); ceremonia: wyłącznie Grzegorz** — Etap czeka już tylko na jej wykonanie. Gałąź i PR: Jarvis; merge: Grzegorz |
 | 2a | PR 3 | `Certificate` obok | merge: Grzegorz; odczyt Secretu do weryfikacji łańcucha **pyta o zgodę** |
@@ -457,10 +555,10 @@ Jarvisa są `flux` i `helm` (odczyt 2026-12-25); brakuje `kustomize`, `yq`,
 
 ## Założenia i otwarte pytania
 
-1. Data wygaśnięcia, wystawca i pełny zbiór SAN obecnego
-   `dev-home-default-certificate` — odczyt w Zadaniu 0 (`openssl s_client`). Jeśli
-   wygasa w ciągu 60 dni, Etap 2 ma pierwszeństwo; jeśli wystawcą nie jest
-   bezpośrednio `jabbas-ca` albo SAN wychodzą poza `dev.home` — stop i decyzja.
+1. Obecny `dev-home-default-certificate`: odczytany 2026-12-25 — wystawca
+   `jabbas-ca`, SAN `dev.home` + `*.dev.home`, RSA 8192, **wygasł 2026-12-24**.
+   Zadanie 0 powtarza odczyt (po ewentualnym doraźnym certyfikacie zmienią się
+   `notAfter` i algorytm).
 2. Czy na klastrze są ręcznie utworzone sekrety `kubernetes.io/tls` spoza Git —
    Zadanie 0. Każdy znaleziony dostaje wiersz w inwentaryzacji przed Etapem 2.
 3. Która kopia `jabbas-ca` jest właścicielem Secretu w `grafana` — Zadanie 0.
@@ -469,7 +567,10 @@ Jarvisa są `flux` i `helm` (odczyt 2026-12-25); brakuje `kustomize`, `yq`,
    `VMServiceScrape`/`VMRule` i załadowanie reguł przez vmalert — sprawdzane w
    Zadaniu 1.
 5. Założenie: żadne urządzenie odwiedzające `*.dev.home` (stary telewizor, drukarka)
-   nie ma problemu z ECDSA ani z ograniczeniami nazw.
+   nie ma problemu z ECDSA P-384 ani z ograniczeniami nazw.
+7. Założenie (handoff, niezweryfikowane): RSA 4096 roota pozostaje bezpieczne do
+   planowej rotacji w 2033; termin Chrome/Edge 2027-03-15 dotyczy kluczy CA P-256.
+   Łańcuch z tego planu jest bezpieczny w obu odczytaniach (brak P-256 w CA).
 6. Założenie: ograniczenie do `dev.home` wystarcza (przyszłe `*.home` w klastrze =
    nowy pośredni).
 
@@ -481,7 +582,33 @@ ograniczeń nazw (→ powrót do D3).
 
 - **Rotacja `jabbas-ca` i pośredniego przed 2033-08-26.** Właściciel: Grzegorz.
   Przypomnienie: alert `JabbasCaRotationDue` (e-mail od 2033-08-01). Wtedy ponownie
-  ocenić trust-managera.
+  ocenić trust-managera. Zostaje w tym terminie: RSA 4096 według handoffu jest
+  bezpieczne, więc polityka kryptograficzna nie przyspiesza rotacji.
+- **Doraźny certyfikat `*.dev.home`** — obecny wygasł 2026-12-24; decyzja i wykonanie
+  Grzegorza przed PR 4 (D4).
+
+**Polityka kryptograficzna — osobne zadania, nie ten PR** (zasada crypto-agility
+obowiązuje także w nich: algorytm i rozmiar w jednym miejscu, jak `privateKey` w
+`Certificate`):
+
+- **Jawny `TLSOption` z hybrydą post-quantum w Traefiku** — dopiero po sprawdzeniu
+  domyślnego zachowania. Odczyt 2026-12-25 pokazał, że Traefik v3.8.1 bez `TLSOption`
+  już negocjuje `X25519MLKEM768`; jawny `TLSOption` z `curvePreferences` miałby
+  wartość głównie jako zabezpieczenie przed zmianą domyślnych, a źle ułożony wyłącza
+  hybrydę (pułapka z handoffu).
+- **Algorytmy CA Talosa i apiservera** — CA Kubernetesa i certyfikat apiservera są
+  ECDSA P-256 (odczyt `kube.home:6443`). Do sprawdzenia także CA Talosa
+  (`~/.talos/config`, u Grzegorza) i plan rotacji PKI Talosa na P-384 albo RSA-3072.
+- **Klucz sealed-secrets w Git zaszyfrowany age do `ssh-ed25519`** (oraz
+  `04_flux_secret.yaml.age`, `bootstrap/patch/provision-secret.yaml.age`) — decyzja:
+  ponowne zaszyfrowanie kluczem age post-quantum albo innym odbiorcą, i czy rotować
+  klucz sealed-secrets (co wymaga ponownego zapieczętowania wszystkich SealedSecretów).
+  Ponowne zaszyfrowanie nie chroni historii Gita.
+- **WireGuard na VyOS** — `PresharedKey` per peer (VyOS poza tym repo).
+- **Podpisy JWT/OIDC w Authentik i Grafanie** — sprawdzić, jakiego algorytmu używają
+  (nie zakładamy ES256); jeśli ES256, zejście na ES384 albo RSA-3072.
+- **Pilotaż prywatnego CA z ML-DSA** — tylko śledzenie; czy cert-manager obsługuje
+  ML-DSA — niezweryfikowane.
 - Duplikat `jabbas-ca` w `flux-homeapps/internal-apps` — osobna zmiana w tamtym repo.
 - `registry.home` dalej ręcznie (poza klastrem).
 - Brak HA cert-managera — świadomie (D1).

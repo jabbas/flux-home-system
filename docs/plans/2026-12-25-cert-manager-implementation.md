@@ -21,7 +21,12 @@ Sealed Secrets, Traefik, operator VictoriaMetrics (konwersja `ServiceMonitor` /
 `PrometheusRule`), OpenSSL 3, Go `crypto/x509`, macOS `security` (ceremonia).
 
 **Design:** `docs/plans/2026-12-25-cert-manager-design.md` (tam uzasadnienia; tu tylko
-wykonanie). D3 rozstrzygnięte: **B2**.
+wykonanie). D3 rozstrzygnięte: **B2**. Pośredni i liść: ECDSA P-384 (polityka
+kryptograficzna właściciela).
+
+**Stan na 2026-12-25:** obecny certyfikat `*.dev.home` **wygasł 2026-12-24**. PR 1–3
+mogą iść bez zmian; przed PR 4 decyzja Grzegorza (doraźny certyfikat albo przełączenie
+bez rollbacku) — Zadanie 5 Krok 0, design D4.
 
 ---
 
@@ -39,7 +44,7 @@ Uwagi:
 - Każde polecenie `kubectl` ma `--context admin@k8s`, czasownik na początku.
   **Jedyny wyjątek:** `kubectl create secret … --dry-run=client` w ceremonii — działa
   lokalnie, nie łączy się z klastrem, więc kontekst nie ma znaczenia.
-- Na serwerze są `flux` i `helm`; brakuje `kustomize`, `yq`, `yamllint` i `go`
+- Na serwerze są `flux`, `helm`, `jq`, `uvx`, OpenSSL 4.1.1; brakuje `kustomize`, `yq`, `yamllint` i `go`
   (odczyt 2026-12-25 — Zadanie 0 Krok 1 sprawdza ponownie i instaluje).
 - Reconcile po merge'u: domyślnie czekać na `interval: 1m` (Flux sam pobiera `main`).
   Ręczny reconcile to mutacja klastra — **[ZGODA]**:
@@ -78,7 +83,7 @@ Uwagi:
 | `flux/infrastructure/traefik/release-internal.yaml` | przełączenie `tlsStore` | 4 |
 | `flux/infrastructure/traefik/dev-home-default-certificate.yaml` | **usunięty** | 5 |
 | `flux/infrastructure/traefik/kustomization.yaml` | usunięty wpis | 5 |
-| `AGENTS.md` | graf zależności + reguła TLS | 5 |
+| `AGENTS.md` | graf zależności + reguła TLS + kontrola vmalert po aktualizacji `vm-stack` | 5 |
 
 ---
 
@@ -96,16 +101,25 @@ kubectl version --context admin@k8s
 ```
 
 Oczekiwane: `Server Version: v1.37.x`; `command -v` wypisuje ścieżkę każdego
-dostępnego narzędzia. Brakujące z `kustomize`, `yq`, `yamllint` instaluje
-(oficjalne pakiety Arch, bez pytania, ale `pacman -Syu` aktualizuje cały system —
-odnotuj w raporcie):
+dostępnego narzędzia. Brakujące z `kustomize`, `yq`, `yamllint`, `jq` (`jq` jest
+użyty w kryteriach vmalert, Zadanie 0 Krok 9, Zadanie 1 Krok 9, Zadanie 3 Krok 8)
+instaluje (oficjalne pakiety Arch, bez pytania, ale `pacman -Syu` aktualizuje cały
+system — odnotuj w raporcie, który pakiet i po co):
 
 ```bash
-sudo jarvis-pacman install kustomize go-yq yamllint
+sudo jarvis-pacman install kustomize go-yq yamllint jq
 ```
 
-`go` tylko wtedy, gdy Grzegorz przekaże test weryfikatora Go na serwer (Zadanie 2
-Krok 10).
+Podaj tylko brakujące nazwy. Alternatywa bez instalacji dla `yamllint`: `uvx yamllint`
+(jest `uvx`). `go` tylko wtedy, gdy Grzegorz przekaże test weryfikatora Go na serwer
+(Zadanie 2 Krok 10).
+
+Pakiety zainstalowane przez `jarvis-pacman` **nie są w roli Ansible** i znikają przy
+przebudowie kontenera. Dla każdego, który będzie potrzebny dalej (co najmniej przez
+czas tego wdrożenia), zapisz propozycję
+`/var/lib/jarvis/workspace/reports/YYYY-MM-DD-config-package-<nazwa>.md` (dopisanie do
+`jarvis_packages` w `jarvis.vars.yaml` repo `jabbas/opencode-jarvis`) i powiadom
+Grzegorza.
 
 - [ ] **Krok 2: Obecny certyfikat Traefika — wystawca, ważność, pełny SAN** — Host: serwer
 
@@ -117,18 +131,28 @@ openssl x509 -in $TMPDIR/opencode/cert-manager/before-leaf.pem -noout -text
 ```
 
 Drugie polecenie wydziela pierwszy certyfikat (liść). W `-text` odczytaj sekcję
-`X509v3 Subject Alternative Name` (SAN) i algorytm klucza. **Zapisz do `recon.md`:**
-wystawcę, `notAfter`, odcisk SHA-256 i **pełny zbiór SAN**.
+`X509v3 Subject Alternative Name` (SAN) i `Public Key Algorithm`/`Public-Key`.
+**Zapisz do `recon.md`:** wystawcę, `notAfter`, odcisk SHA-256, algorytm i rozmiar
+klucza oraz **pełny zbiór SAN**.
+
+Odczyt 2026-12-25 (punkt odniesienia): wystawca `jabbas-ca`, SAN `DNS:dev.home,
+DNS:*.dev.home`, RSA 8192, `notAfter` **2026-12-24 21:34:21 GMT — wygasły**.
 
 Bramki:
 
 - `issuer` ≠ `CN=jabbas-ca` (np. istnieje już jakieś pośrednie) → stop, decyzja Grzegorza.
-- `notAfter` < 60 dni od dziś → poinformuj Grzegorza: Etap 2 ma pierwszeństwo, a
-  stary certyfikat nie posłuży długo jako rollback (design D4).
+- `openssl x509 -in $TMPDIR/opencode/cert-manager/before-leaf.pem -noout -checkend 0`
+  zwraca „will expire" (certyfikat wygasły) → **przed PR 4** potrzebna decyzja
+  Grzegorza (design D4): doraźny ręczny certyfikat P-384 w
+  `dev-home-default-certificate` (wtedy powtórz ten krok i zapisz nowe wartości) albo
+  świadome przełączenie bez rollbacku. Etapy 1–3 (PR 1–3) mogą iść bez niej.
+- Ważny, ale `notAfter` < 60 dni od dziś → poinformuj Grzegorza: Etap 2 ma
+  pierwszeństwo, a stary certyfikat nie posłuży długo jako rollback.
 - Każda nazwa SAN starego certyfikatu, której **nie pokrywa** `*.dev.home` (wildcard
   pokrywa dokładnie jeden poziom: `grafana.dev.home` tak, apeks `dev.home` i
-  `a.b.dev.home` nie), a która leży w `dev.home` → dopisz ją do `dnsNames` w
-  Zadaniu 4 (warunek stary ⊆ nowy, design D4). Nazwa spoza `dev.home` → stop, decyzja.
+  `a.b.dev.home` nie), a która leży w `dev.home` → musi być w `dnsNames` w
+  Zadaniu 4 (warunek stary ⊆ nowy, design D4). Apeks `dev.home` już tam jest. Nazwa
+  spoza `dev.home` → stop, decyzja.
 
 - [ ] **Krok 3: Hosty — jednopoziomowe i pokryte przez SAN** — Host: serwer
 
@@ -148,8 +172,9 @@ Oczekiwane: na `traefik-internal` wyłącznie jednopoziomowe `<nazwa>.dev.home`
 `tekton`, `vmui`); hosty publiczne (`*.jabbas.eu`, `jabbas.eu`, `dziegielew.ski`,
 `www.dziegielew.ski`) wyłącznie na `traefik-external` (Cloudflare, bez TLS w klastrze);
 brak `IngressRoute` (pusty grep, `No resources found` albo brak CRD). Host
-wielopoziomowy (`a.b.dev.home`) albo apeks `dev.home` → wildcard go nie pokrywa:
-dopisz go do `dnsNames` w Zadaniu 4.
+wielopoziomowy (`a.b.dev.home`) → wildcard go nie pokrywa: dopisz go do `dnsNames`
+w Zadaniu 4 (apeks `dev.home` już tam jest). Lista hostów w design (D4) jest ta sama
+— siedem.
 
 - [ ] **Krok 4: Sekrety TLS spoza Git** — Host: serwer
 
@@ -187,12 +212,23 @@ kubectl get services --namespace kube-system --context admin@k8s
 ```bash
 kubectl get --raw '/api/v1/namespaces/kube-system/services/sealed-secrets-controller:8080/proxy/v1/cert.pem' --context admin@k8s >$TMPDIR/opencode/cert-manager/sealed-secrets.pem
 openssl x509 -in $TMPDIR/opencode/cert-manager/sealed-secrets.pem -noout -subject -enddate -fingerprint -sha256
+openssl x509 -in $TMPDIR/opencode/cert-manager/sealed-secrets.pem -noout -text | grep -E 'Public Key Algorithm|Public-Key|Signature Algorithm' | sort -u
+git ls-files | grep -i -E 'sops|\.age$'
+git grep -l -i -E 'sops|age1[a-z0-9]{20}' -- . ':!docs' ':!flux/cluster/flux-system/gotk-components.yaml'
 ```
 
 Oczekiwane: serwis `sealed-secrets-controller` (port `8080`); publiczny certyfikat
 sealed-secrets pobrany przez proxy usługi (odczyt, bez mutacji), ważny (odczyt
-2026-12-25: do 2035-07-26). Zapisz odcisk do `recon.md` — Grzegorz porówna go w
-Zadaniu 2 Krok 1. Inna nazwa serwisu → popraw Zadanie 2 Krok 1.
+2026-12-25: do 2035-07-26), klucz `rsaEncryption` 4096 bit, podpis
+`sha256WithRSAEncryption`. `git ls-files` pokazuje tylko trzy pliki `.age` bootstrapu
+(`bootstrap/provision/00_sealed_secrets-secret.yaml.age`,
+`bootstrap/provision/04_flux_secret.yaml.age`,
+`bootstrap/patch/provision-secret.yaml.age`), żadnego pliku SOPS; `git grep` jest
+pusty. Zapisz odcisk i algorytm do `recon.md` — Grzegorz porówna odcisk w Zadaniu 2
+Krok 1. Inna nazwa serwisu → popraw Zadanie 2 Krok 1. Klucz inny niż RSA albo nowy
+plik SOPS/age → zapisz w `recon.md` i powiadom Grzegorza (design „Zgodność z polityką
+kryptograficzną"); nie blokuje planu, klucz pośredniego i tak idzie do repo wyłącznie
+jako SealedSecret.
 
 - [ ] **Krok 8: Weryfikacja chartu `v1.22.0`** — Host: serwer
 
@@ -256,6 +292,51 @@ kubectl get --raw '/api/v1/namespaces/victoria-metrics/services/vmalert-vm:8080/
 ```
 
 Oczekiwane: liczba grup (odczyt 2026-12-25: `36`).
+
+- [ ] **Krok 10: Algorytmy kluczy i wymiana kluczy (polityka kryptograficzna)** — Host: serwer
+
+Fakty do opisu PR 1, **nie kryteria akceptacji cert-managera** (design „Zgodność z
+polityką kryptograficzną"). Wszystko bez odczytu wartości Secretów: łańcuchy z żywych
+endpointów.
+
+(a) Algorytmy kluczy w łańcuchach:
+
+```bash
+openssl s_client -connect 10.1.200.1:443 -servername grafana.dev.home -showcerts </dev/null 2>&1 | grep -E '^ *[0-9] s:|^ *i:|a:PKEY'
+openssl s_client -connect kube.home:6443 -showcerts </dev/null 2>&1 | grep -E '^ *[0-9] s:|^ *i:|a:PKEY'
+```
+
+Oczekiwane (odczyt 2026-12-25): Traefik — liść `CN=dev.home`, `PKEY: RSA, 8192 (bit)`,
+wystawca `jabbas-ca` (Traefik nie wysyła roota); apiserver — liść
+`CN=kube-apiserver` i CA `O=kubernetes`, oba `PKEY: EC, (prime256v1)` (P-256 — dług
+w design, nie ten plan). Algorytmy kluczy w samych Secretach `kubernetes.io/tls`
+(Krok 4) wymagają odczytu wartości — **[ZGODA]**, tylko jeśli Grzegorz chce pełnej
+inwentaryzacji; plan go nie potrzebuje.
+
+(b) Negocjacja hybrydy post-quantum (wymaga OpenSSL ≥ 3.5; serwer ma 4.1.1):
+
+```bash
+openssl s_client -connect 10.1.200.1:443 -servername grafana.dev.home -groups X25519MLKEM768 </dev/null 2>&1 | grep -E 'Negotiated TLS1.3 group|Protocol:'
+openssl s_client -connect kube.home:6443 -groups X25519MLKEM768 </dev/null 2>&1 | grep -E 'Negotiated TLS1.3 group|Protocol:'
+```
+
+Oczekiwane (odczyt 2026-12-25): na obu `Negotiated TLS1.3 group: X25519MLKEM768`,
+`Protocol: TLSv1.3`. Wynik wpisz do `recon.md` tak, jak wyszedł — inny wynik niczego
+w tym planie nie blokuje (jawny `TLSOption` to dług w design).
+
+(c) `TLSOption` i wersja Traefika:
+
+```bash
+kubectl get tlsoptions.traefik.io --all-namespaces --context admin@k8s
+git grep -n -i -E 'curvePreferences|tlsOptions' origin/main -- flux
+kubectl get helmrelease --all-namespaces --context admin@k8s --output 'jsonpath={range .items[?(@.spec.chart.spec.chart=="traefik")]}{.metadata.namespace}/{.metadata.name} {.spec.chart.spec.version} {.status.history[0].appVersion}{"\n"}{end}'
+```
+
+Oczekiwane (odczyt 2026-12-25): `No resources found`; pusty `git grep`; obie instancje
+`traefik` i `traefik-internal` na chart 43.2.0, aplikacja v3.8.1. Zlecenie podawało
+41.0.2 — to wersja na starszym `main`, na którym oparta jest gałąź planu; źródłem prawdy jest
+klaster. Z (b) wynika, że ta wersja Traefika negocjuje hybrydę domyślnie, bez
+`TLSOption`; zapisz to jako fakt.
 
 ---
 
@@ -564,8 +645,16 @@ odnowień. Etap 1a z docs/plans/2026-12-25-cert-manager-implementation.md.
 Nic jeszcze nie jest wystawiane; Traefik bez zmian.
 
 ## Rozpoznanie (Zadanie 0)
-<treść recon.md: certyfikat Traefika (wystawca, notAfter, SHA-256, SAN), hosty,
-sekrety TLS spoza Git, właściciel jabbas-ca w grafana, weryfikacja chartu>
+<treść recon.md: certyfikat Traefika (wystawca, notAfter, SHA-256, SAN, algorytm
+klucza), hosty, sekrety TLS spoza Git, właściciel jabbas-ca w grafana, weryfikacja
+chartu, selekcja reguł vmalert>
+
+## Polityka kryptograficzna — fakty (nie kryteria akceptacji)
+<z recon.md, Zadanie 0 Kroki 7 i 10: klucz kontrolera sealed-secrets (algorytm,
+rozmiar), pliki .age / brak SOPS, algorytmy łańcuchów Traefika i kube.home:6443,
+wynik -groups X25519MLKEM768 na obu, brak TLSOption, wersja Traefika>
+
+Ten PR nie zmienia wymiany kluczy ani algorytmu żadnego certyfikatu.
 
 ## Rollback
 Revert tego PR: helm uninstall, CRD zostają (keep).
@@ -809,10 +898,12 @@ Każdy testowy liść ma dozwoloną nazwę `test.dev.home` **plus jedno naruszen
 porażka może więc wynikać wyłącznie z ograniczeń nazw. Liście mają rozszerzenia
 prawdziwego certyfikatu serwera (`CA:FALSE`, `digitalSignature`, `serverAuth`), żeby
 weryfikatory z polityką TLS (Go, Apple `-p ssl`) nie odrzucały ich z innego powodu —
-inaczej fałszywy STOP w testach pozytywnych.
+inaczej fałszywy STOP w testach pozytywnych. Klucz testowy jest **ECDSA P-384**, jak
+prawdziwy liść (Zadanie 4), więc wektory pozytywne sprawdzają przy okazji, że każdy
+weryfikator przyjmuje łańcuch P-384 → P-384 → RSA 4096.
 
 ```bash
-openssl req -new -newkey ec -pkeyopt ec_paramgen_curve:P-256 -nodes -keyout test.key -subj "/CN=test" -out test.csr
+openssl req -new -newkey ec -pkeyopt ec_paramgen_curve:P-384 -nodes -keyout test.key -subj "/CN=test" -out test.csr
 printf '%s\n' 'basicConstraints = critical, CA:FALSE' 'keyUsage = critical, digitalSignature' 'extendedKeyUsage = serverAuth' > leaf-base.ext
 for SAN in 'DNS:evil.example.com' 'DNS:x.dev.home.evil.com' 'DNS:*.dev.home.evil.com' 'IP:10.1.200.1' 'IP:fd00::1'; do
   NAME=$(printf '%s' "$SAN" | tr -c 'a-zA-Z0-9' '_')
@@ -825,7 +916,8 @@ done
 Oczekiwane: dla **każdego** z pięciu — błąd `permitted subtree violation` (trzy
 wektory DNS) albo `excluded subtree violation` (oba IP), nigdy `OK`. Którykolwiek
 `OK` → STOP, nie seal'uj, powrót do D3. (Ten sam zestaw sprawdzony 2026-12-25 na
-OpenSSL 4.1.1 z testowym rootem: dokładnie te komunikaty.)
+OpenSSL 4.1.1 z testowym rootem: dokładnie te komunikaty; powtórzony z kluczem
+testowym P-384 — pięć odrzuconych, dwa pozytywne `OK`.)
 
 - [ ] **Krok 9: Wektory pozytywne OpenSSL**
 
@@ -928,20 +1020,23 @@ Oczekiwane (oba warianty): każdy z pięciu `bad-*` → `FAIL: x509: …` z komu
 o naruszeniu ograniczeń (np. `not authorized to sign for this name` / `excluded`);
 oba `good-*` → `OK`. Go weryfikuje ograniczenia na **wszystkich** SAN-ach liścia, więc
 dozwolone `test.dev.home` nie maskuje naruszenia. **Brak wyniku Go (żaden wariant nie
-dał siedmiu wierszy) = STOP** — nie przechodź do Kroku 13.
+dał siedmiu werdyktów: 5 × `FAIL`, 2 × `OK`) = STOP** — nie przechodź do Kroku 13.
 
 - [ ] **Krok 11: macOS Security framework (Safari, curl na macOS) — WYMAGANY**
 
 ```bash
 for f in jabbas-ca.crt intermediate.crt bad-*.crt good-*.crt; do openssl x509 -in "$f" -outform der -out "${f%.crt}.der"; done
 for f in bad-*.der; do echo "== $f"; security verify-cert -c "$f" -c intermediate.der -r jabbas-ca.der -p ssl -s test.dev.home -L -n; done
+security verify-cert -c good-DNS___dev_home.der -c intermediate.der -r jabbas-ca.der -p ssl -s grafana.dev.home -L -n
 security verify-cert -c good-DNS_grafana_dev_home.der -c intermediate.der -r jabbas-ca.der -p ssl -s grafana.dev.home -L -n
 ```
 
 Flagi potwierdź w `man security` (sekcja `verify-cert`): `-c` liść, potem
 pośrednie; `-r` kotwica; `-p ssl -s` nazwa hosta; `-L -n` bez sieci i pęku kluczy.
-Oczekiwane: `bad-*` → błąd weryfikacji; `good-*` → `…certificate verification
-successful.` Uwaga: certyfikaty z `-days 1` są ważne tylko dobę.
+Oczekiwane: siedem werdyktów — pięć `bad-*` → błąd weryfikacji; oba `good-*`
+(wildcard i `grafana.dev.home`, oba sprawdzane dla hosta `grafana.dev.home`) →
+`…certificate verification successful.` Uwaga: certyfikaty z `-days 1` są ważne
+tylko dobę.
 
 - [ ] **Krok 12: Bramka weryfikatorów i zapis wyników ceremonii**
 
@@ -1048,6 +1143,7 @@ od świeżego `origin/main`.
 - [ ] **Krok 1: SealedSecret z inbox**
 
 ```bash
+mkdir -p flux/infrastructure/cert-manager/config
 cp /var/lib/jarvis/workspace/inbox/jabbas-dev-home-ca.yaml flux/infrastructure/cert-manager/config/jabbas-dev-home-ca.yaml
 grep -c 'BEGIN' flux/infrastructure/cert-manager/config/jabbas-dev-home-ca.yaml
 grep -E 'name:|namespace:' flux/infrastructure/cert-manager/config/jabbas-dev-home-ca.yaml
@@ -1196,7 +1292,8 @@ Etap 1b z docs/plans/2026-12-25-cert-manager-implementation.md. Traefik bez zmia
 - SHA-256 jabbas-dev-home-ca: <…>
 - notAfter pośredniego: <…>; epoka alertu rotacji: <…> (<data UTC>)
 - Ograniczenia nazw: OpenSSL <wynik>, Go <wynik, Mac albo serwer>, Apple <wynik>
-- vmalert: grupy cert-manager i jabbas-ca-rotation załadowane (Zadanie 3 Krok 8)
+- vmalert: do weryfikacji po merge (Zadanie 3 Krok 8) — wynik dopisany komentarzem
+  do tego PR
 
 ## Rollback
 Revert tego PR: ClusterIssuer i SealedSecret przycięte; nic jeszcze nie korzysta.
@@ -1248,6 +1345,13 @@ Oczekiwane: cztery wiersze z `health` `ok` i pustym `lastError` — trzy z grupy
 (`inactive` = dziś cicha). Brak grupy `jabbas-ca-rotation` → stop, diagnoza jak w
 Zadaniu 1 Krok 9; PR 3 nie startuje.
 
+Wynik dopisz do zmergowanego PR 2 (opis miał „do weryfikacji po merge"); treść
+zapisz narzędziem zapisu do `$TMPDIR/opencode/cert-manager/pr2-vmalert.md`:
+
+```bash
+gh pr comment <numer PR 2> --body-file $TMPDIR/opencode/cert-manager/pr2-vmalert.md
+```
+
 **Kryterium sukcesu Etapu 1b:** ClusterIssuer Ready, reguła rotacji załadowana przez
 vmalert (`health ok`) i dziś cicha (`inactive`); Traefik nadal bez zmian.
 
@@ -1270,8 +1374,11 @@ Gałąź: `jarvis/cert-manager-traefik-certificate` od `origin/main`.
 # Domyslny certyfikat traefik-internal dla wszystkich hostow *.dev.home.
 # Ingressy nie maja spec.tls ani adnotacji cert-managera (design D5).
 # Odnawiany 30 dni przed koncem; Traefik przeladowuje Secret sam.
-# ECDSA P-256 jawnie: od 1.22 domyslna jest P-384; P-256 to najszerzej
-# obslugiwana krzywa TLS i niezaleznosc od zmian domyslnych (design D1).
+# ECDSA P-384 jawnie: polityka kryptograficzna wlasciciela wyklucza nowe
+# klucze tylko na 256-bitowym ECC; P-384 jest tez domyslne w 1.22, jawna
+# wartosc chroni przed zmiana domyslnych. Jedyne miejsce z algorytmem liscia
+# (crypto-agility; design D1 i "Zgodnosc z polityka kryptograficzna").
+# Apeks dev.home: jest w SAN starego certyfikatu (warunek stary <= nowy, D4).
 apiVersion: cert-manager.io/v1
 kind: Certificate
 metadata:
@@ -1286,11 +1393,12 @@ spec:
   commonName: "*.dev.home"
   dnsNames:
     - "*.dev.home"
+    - "dev.home"
   duration: 2160h
   renewBefore: 720h
   privateKey:
     algorithm: ECDSA
-    size: 256
+    size: 384
     rotationPolicy: Always
 ```
 
@@ -1330,7 +1438,10 @@ openssl verify -CAfile $TMPDIR/opencode/cert-manager/jabbas-ca.crt -untrusted $T
 ```
 
 Oczekiwane: `2` certyfikaty w `tls.crt` (liść + pośredni; root jest w `ca.crt` —
-`3` też poprawne); liść `issuer=… CN=jabbas-dev-home-ca`; `openssl verify` → `OK`;
+`3` też poprawne); liść `issuer=… CN=jabbas-dev-home-ca`; w `-text` `Public Key
+Algorithm: id-ecPublicKey`, `Public-Key: (384 bit…` (OpenSSL 4.1.1 dopisuje
+`field, 192 bit security level`), `ASN1 OID: secp384r1`; SAN
+`DNS:*.dev.home, DNS:dev.home`; `openssl verify` → `OK`;
 **warunek stary ⊆ nowy:** każda nazwa SAN starego certyfikatu (Zadanie 0 Krok 2) jest
 pokryta przez SAN nowego z `-text` — wprost albo przez `*.dev.home` (jeden poziom).
 Choć jedna nazwa starego niepokryta → popraw `dnsNames`, nie przełączaj.
@@ -1352,6 +1463,20 @@ nieszkodliwy; usunięcie [ZGODA]:
 
 Gałąź: `jarvis/traefik-cert-manager-certificate` od `origin/main`.
 
+- [ ] **Krok 0: Warunek rollbacku (design D4)** — Host: serwer
+
+Obecny certyfikat wygasł 2026-12-24. Powtórz Zadanie 0 Krok 2 i sprawdź:
+
+```bash
+openssl x509 -in $TMPDIR/opencode/cert-manager/before-leaf.pem -noout -enddate -checkend 0
+```
+
+- `Certificate will not expire` → Grzegorz wystawił doraźny certyfikat; rollback 2b
+  (revert PR 4) jest realny. Zapisz nowe `notAfter` w `pr4-body.md`.
+- `Certificate will expire` → PR 4 idzie **tylko** po pisemnej decyzji Grzegorza
+  „przełączenie bez rollbacku" (wpisanej do `pr4-body.md`); rollbackiem jest wtedy
+  ścieżka awaryjna z design D4, nie revert.
+
 - [ ] **Krok 1: Zmiana w `flux/infrastructure/traefik/release-internal.yaml`**
 
 ```yaml
@@ -1364,7 +1489,8 @@ Gałąź: `jarvis/traefik-cert-manager-certificate` od `origin/main`.
 ```
 
 - [ ] **Krok 2: Walidacja, opis PR, commit, PR** — `fix(traefik): serve cert-manager issued dev.home certificate`.
-  W opisie PR (`pr4-body.md`): rollback = revert tej jednej linii. **[ZGODA] merge: Grzegorz.**
+  W opisie PR (`pr4-body.md`): wynik Kroku 0 i rollback — revert tej jednej linii
+  (jeśli stary certyfikat jest ważny) albo ścieżka awaryjna D4. **[ZGODA] merge: Grzegorz.**
 
 - [ ] **Krok 3: Weryfikacja serwowanego certyfikatu**
 
@@ -1372,11 +1498,16 @@ Gałąź: `jarvis/traefik-cert-manager-certificate` od `origin/main`.
 openssl s_client -connect 10.1.200.1:443 -servername authentik.dev.home -CAfile $TMPDIR/opencode/cert-manager/jabbas-ca.crt -verify_return_error -showcerts </dev/null >$TMPDIR/opencode/cert-manager/after.txt 2>&1
 grep -E 'depth=|Verify return code' $TMPDIR/opencode/cert-manager/after.txt
 openssl x509 -in $TMPDIR/opencode/cert-manager/after.txt -noout -issuer -dates
+grep -E 'a:PKEY|Peer signature type|Negotiated TLS1.3 group' $TMPDIR/opencode/cert-manager/after.txt
 ```
 
 Oczekiwane: `depth=2 … CN = jabbas-ca`, `depth=1 … CN = jabbas-dev-home-ca`,
 `depth=0 CN = *.dev.home`, `Verify return code: 0 (ok)`; `notAfter` jak w Zadaniu 4
-Krok 3. Powtórz dla `grafana.dev.home` i `tekton.dev.home`.
+Krok 3; liść i pośredni `a:PKEY: EC, (secp384r1)`, `Peer signature type:
+ecdsa_secp384r1_sha384` — OpenSSL przyjmuje P-384. Grupę wymiany kluczy zapisz jako
+fakt (porównanie z Zadaniem 0 Krok 10; nie jest kryterium). Powtórz dla
+`grafana.dev.home`, `tekton.dev.home` i apeksu: `-servername dev.home` (sprawdza tylko
+łańcuch i SAN; apeks nie ma Ingressa).
 
 ```bash
 kubectl get pods --namespace traefik-system --context admin@k8s
@@ -1392,6 +1523,11 @@ Oczekiwane: liczba restartów bez zmian (przeładowanie dynamiczne).
     z `bootstrap/patch/oidc.yaml`);
   - Safari i Chrome na Macu otwierają `https://grafana.dev.home` bez ostrzeżenia.
 
+Każdy z tych klientów jest zarazem testem obsługi ECDSA P-384 (Go — apiserver,
+Grafana, Headlamp; Apple — Safari; Chrome). Błąd typu `unsupported elliptic curve` /
+`bad signature` → rollback 2b i zapis klienta (design, ryzyko „Klient nie obsługuje
+ECDSA P-384").
+
 ```bash
 kubectl get deployments --namespace grafana --context admin@k8s
 kubectl logs deployment/<nazwa z poprzedniego polecenia> --namespace grafana --since=15m --context admin@k8s
@@ -1404,7 +1540,9 @@ Grafany i Headlampa przez 24 h.
 
 **Rollback 2b:** [ZGODA] revert PR 4 — `secretName` wraca na
 `dev-home-default-certificate`, który wciąż istnieje; Traefik przełącza w sekundach.
-Robić natychmiast przy jakimkolwiek `x509` / `unknown authority` / `name constraint`.
+Robić natychmiast przy jakimkolwiek `x509` / `unknown authority` / `name constraint`
+— **o ile** Krok 0 pokazał ważny stary certyfikat. Przy wygasłym revert wraca na
+certyfikat wygasły: wtedy ścieżka awaryjna z design D4.
 
 ---
 
@@ -1425,12 +1563,14 @@ Odnowienie i czekanie na nową rewizję (Host: Mac, jeden terminal):
 BEFORE=$(kubectl get certificate dev-home-wildcard --namespace traefik-system --output 'jsonpath={.status.revision}' --context admin@k8s); echo "revision przed: $BEFORE"
 cmctl renew dev-home-wildcard --namespace traefik-system --context admin@k8s
 for i in $(seq 1 30); do AFTER=$(kubectl get certificate dev-home-wildcard --namespace traefik-system --output 'jsonpath={.status.revision}' --context admin@k8s); [ "$AFTER" -gt "$BEFORE" ] && break; sleep 10; done; echo "revision po: $AFTER"
-kubectl wait certificate/dev-home-wildcard --namespace traefik-system --for=condition=Ready --timeout=5m --context admin@k8s
+if [ "$AFTER" -gt "$BEFORE" ]; then kubectl wait certificate/dev-home-wildcard --namespace traefik-system --for=condition=Ready --timeout=5m --context admin@k8s; else echo "BLAD: revision bez zmian po 5 minutach - stop"; false; fi
 ```
 
 Oczekiwane: `revision po` = `revision przed` + 1 (najwyżej po 5 minutach), potem
-`condition met`. Rewizja bez zmian po 5 minutach → stop, `kubectl describe
-certificate dev-home-wildcard --namespace traefik-system --context admin@k8s`.
+`condition met`. Ostatnia linia uruchamia `kubectl wait` **tylko** przy nowej
+rewizji; w przeciwnym razie wypisuje `BLAD: …` i kończy się kodem błędu. `BLAD` albo
+`timed out` z `kubectl wait` → stop, `kubectl describe certificate dev-home-wildcard --namespace traefik-system
+--context admin@k8s`; dalszych kroków nie wykonuj.
 
 Potem (Host: serwer) `openssl s_client` jak w Zadaniu 5 Krok 3 (nadpisuje
 `after.txt`) i:
@@ -1445,11 +1585,9 @@ Oczekiwane: numer seryjny **inny** niż zapisany przed odnowieniem i nowsze
 serial → Traefik nie podjął nowego Secretu: odczekaj minutę i powtórz; dalej stary →
 stop, diagnoza.
 
-Bez `cmctl` jedyną alternatywą jest czekanie na `Renewal Time` z Zadania 4 Krok 3
-(ok. 60 dni). **Uwaga:** przez cały ten czas stary SealedSecret musi zostać (bramka
-Zadania 7), a jeśli `notAfter` starego certyfikatu (Zadanie 0 Krok 2) wypada przed
-`Renewal Time`, revert PR 4 przestaje być realnym rollbackiem jeszcze przed
-sprawdzeniem odnowienia — wtedy `cmctl` jest wymagany, nie opcjonalny.
+`cmctl renew` jest **jedyną** drogą przez tę bramkę (design D4, „Bramka
+sprzątania"); czekanie na automatyczne odnowienie po `Renewal Time` nie zastępuje
+tego zadania. Bez `cmctl` Zadanie 7 nie startuje.
 
 ---
 
@@ -1459,11 +1597,13 @@ sprawdzeniem odnowienia — wtedy `cmctl` jest wymagany, nie opcjonalny.
 
   1. `notAfter` starego certyfikatu (Zadanie 0 Krok 2) wpisany do opisu PR 5,
      z wnioskiem: jak długo revert PR 5 jest jeszcze realnym rollbackiem;
-  2. Zadanie 6 zakończone sukcesem;
+  2. Zadanie 6 (`cmctl renew`) zakończone sukcesem — bez wyjątku na czekanie na
+     automatyczne odnowienie (design D4);
   3. minęły ≥ 24 h od Zadania 5 bez `x509` u konsumentów.
 
-  Jeśli stary certyfikat wygasa w ciągu 14 dni — opis PR mówi wprost, że rollbackiem
-  nie jest już revert, tylko ścieżka awaryjna z design D4.
+  Jeśli stary certyfikat jest wygasły (stan z 2026-12-25, o ile nie było doraźnego)
+  albo wygasa w ciągu 14 dni — opis PR mówi wprost, że rollbackiem nie jest już
+  revert, tylko ścieżka awaryjna z design D4.
 
 - [ ] **Krok 2: Nikt nie używa starego Secretu**
 
@@ -1497,10 +1637,11 @@ obiekt i chcemy, żeby zniknął.
 W sekcji „Map", w punkcie o `flux/cluster/infrastructure.yaml`, dopisz do zdania
 „Gist": `` `sources` → `cert-manager-release` → `cert-manager-config` (also needs `sealed-secrets` + `traefik`). ``
 
-W sekcji „Secrets" dopisz punkt:
+W sekcji „Secrets" dopisz dwa punkty:
 
 ```markdown
-- TLS: never hand-issue certificates or seal `kubernetes.io/tls` Secrets. `*.dev.home` is served by Traefik's default certificate — `Certificate` `dev-home-wildcard` in `flux/infrastructure/cert-manager/config/`, issued by `ClusterIssuer` `jabbas-dev-home-ca` (intermediate CA under `jabbas-ca`, whose key lives in OPNsense; name-constrained to `dev.home`, valid until 2033-11-24; key sealed in the same directory). Ingresses get no `spec.tls` and no cert-manager annotations (ingress-shim is disabled). Another in-cluster TLS consumer gets its own `Certificate` in its namespace; never reflect private keys. Alert `JabbasCaRotationDue` fires on 2033-08-01: rotate `jabbas-ca` and the intermediate then.
+- TLS: never hand-issue certificates or seal `kubernetes.io/tls` Secrets. `*.dev.home` is served by Traefik's default certificate — `Certificate` `dev-home-wildcard` in `flux/infrastructure/cert-manager/config/`, issued by `ClusterIssuer` `jabbas-dev-home-ca` (ECDSA P-384 intermediate CA under `jabbas-ca`, whose key lives in OPNsense; name-constrained to `dev.home`, valid until 2033-11-24; key sealed in the same directory). New certificates use `privateKey: {algorithm: ECDSA, size: 384, rotationPolicy: Always}` — never P-256 (crypto policy); the algorithm is set only in the `Certificate`. Ingresses get no `spec.tls` and no cert-manager annotations (ingress-shim is disabled). Another in-cluster TLS consumer gets its own `Certificate` in its namespace; never reflect private keys. Alert `JabbasCaRotationDue` fires on 2033-08-01: rotate `jabbas-ca` and the intermediate then.
+- After every `vm-stack` upgrade, check that vmalert still loads the groups `cert-manager` and `jabbas-ca-rotation` with `health` `ok`: `kubectl get --raw '/api/v1/namespaces/victoria-metrics/services/vmalert-vm:8080/proxy/api/v1/rules' --context admin@k8s | jq -r '.data.groups[] | select(.name == "cert-manager" or .name == "jabbas-ca-rotation") | .name as $group | .rules[] | "\($group) \(.name) \(.health)"'`. Rule selection relies on the chart default `selectAllByDefault: true`; a missing group means certificate alerts are silently gone.
 ```
 
 - [ ] **Krok 5: Walidacja, opis PR (`pr5-body.md` z bramką z Kroku 1), commit, PR** —
@@ -1533,11 +1674,16 @@ Revert PR N wymaga wcześniejszego revertu wszystkich PR > N, które są już na
 
 | Stan | Jak wrócić | Skutek |
 |---|---|---|
-| po PR 5 | revert PR 5, potem PR 4 | Traefik na starym SealedSecret — tylko przed jego `notAfter`; potem ścieżka awaryjna (D4) |
-| po PR 4 | revert PR 4 | natychmiastowe, Traefik przeładowuje |
-| po PR 3 | (najpierw PR 4, jeśli scalony) revert PR 3 | osierocony Secret, nieszkodliwy |
-| po PR 2 | (najpierw PR 3–4) revert PR 2 | brak issuera |
-| po PR 1 | (najpierw PR 2–4) revert PR 1 | `helm uninstall`, CRD zostają; ponowna instalacja — przypadek do sprawdzenia (Zadanie 1, Rollback 1a) |
+„Po PR N" = PR N jest najnowszym scalonym; wiersz wymienia wszystkie PR, które trzeba
+cofnąć przed nim, jeśli są już na `main`.
+
+| Stan | Jak wrócić | Skutek |
+|---|---|---|
+| po PR 5 | revert PR 5, potem PR 4 | Traefik na starym SealedSecret — tylko jeśli jest ważny (doraźny certyfikat, Zadanie 5 Krok 0); wygasły (stan 2026-12-25) → ścieżka awaryjna (D4) |
+| po PR 4 | revert PR 4 | natychmiastowe, Traefik przeładowuje — na wygasły certyfikat, jeśli nie było doraźnego; wtedy ścieżka awaryjna (D4) |
+| po PR 3 | (najpierw PR 5, potem PR 4, jeśli scalone) revert PR 3 | osierocony Secret, nieszkodliwy |
+| po PR 2 | (najpierw PR 5, PR 4, PR 3, jeśli scalone) revert PR 2 | brak issuera |
+| po PR 1 | (najpierw PR 5, PR 4, PR 3, PR 2, jeśli scalone) revert PR 1 | `helm uninstall`, CRD zostają; ponowna instalacja — przypadek do sprawdzenia (Zadanie 1, Rollback 1a) |
 
 Zmiana struktury (np. przeniesienie ścieżki albo zmiana nazwy Kustomization
 `cert-manager-*`) przy zachowaniu obiektów: najpierw osobny, zreconcilowany commit
