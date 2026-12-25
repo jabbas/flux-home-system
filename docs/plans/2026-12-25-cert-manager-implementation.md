@@ -45,7 +45,7 @@ Uwagi:
 - Każde polecenie `kubectl` ma `--context admin@k8s`, czasownik na początku.
   **Jedyny wyjątek:** `kubectl create secret … --dry-run=client` w ceremonii — działa
   lokalnie, nie łączy się z klastrem, więc kontekst nie ma znaczenia.
-- Na serwerze są `flux`, `helm`, `jq`, `uvx`, OpenSSL 4.1.1; brakuje `kustomize`, `yq`, `yamllint` i `go`
+- Na serwerze są `flux`, `helm`, `uvx`, OpenSSL 4.1.1; brakuje `kustomize`, `yq`, `yamllint` i `go`
   (odczyt 2026-12-25 — Zadanie 0 Krok 1 sprawdza ponownie i instaluje).
 - Reconcile po merge'u: domyślnie czekać na `interval: 1m` (Flux sam pobiera `main`).
   Ręczny reconcile to mutacja klastra — **[ZGODA]**:
@@ -173,7 +173,7 @@ Oczekiwane: na `traefik-internal` wyłącznie jednopoziomowe `<nazwa>.dev.home`
 `www.dziegielew.ski`) wyłącznie na `traefik-external` (Cloudflare, bez TLS w klastrze);
 brak `IngressRoute` (pusty grep, `No resources found` albo brak CRD). Host
 wielopoziomowy (`a.b.dev.home`) → wildcard go nie pokrywa: dopisz go do `dnsNames`
-w Zadaniu 4 (apeks `dev.home` już tam jest). Lista hostów w design (D4) jest ta sama
+w Zadaniu 4 (apeks `dev.home` już tam jest). Lista hostów w design (Kontekst, D4) jest ta sama
 — siedem.
 
 - [ ] **Krok 4: Sekrety TLS spoza Git** — Host: serwer
@@ -1674,15 +1674,13 @@ certyfikatu.** Po tej dacie: ścieżka awaryjna z design D4 (Secret
 Wycofywać **w odwrotnej kolejności PR-ów**, każdy revert to merge w tym repo [ZGODA].
 Revert PR N wymaga wcześniejszego revertu wszystkich PR > N, które są już na `main`.
 
-| Stan | Jak wrócić | Skutek |
-|---|---|---|
-„Po PR N" = PR N jest najnowszym scalonym; wiersz wymienia wszystkie PR, które trzeba
-cofnąć przed nim, jeśli są już na `main`.
+„Po PR N" = co najmniej PR N jest scalony; żeby cofnąć PR N, najpierw cofnij każdy
+wyższy już scalony PR (kolumna „Jak wrócić").
 
 | Stan | Jak wrócić | Skutek |
 |---|---|---|
 | po PR 5 | revert PR 5, potem PR 4 | Traefik na starym SealedSecret — tylko do jego `notAfter` (2027-03-05); potem ścieżka awaryjna (D4) |
-| po PR 4 | revert PR 4 | natychmiastowe, Traefik przeładowuje — do 2027-03-05; potem ścieżka awaryjna (D4) |
+| po PR 4 | (najpierw PR 5, jeśli scalony) revert PR 4 | natychmiastowe, Traefik przeładowuje — do 2027-03-05; potem ścieżka awaryjna (D4) |
 | po PR 3 | (najpierw PR 5, potem PR 4, jeśli scalone) revert PR 3 | osierocony Secret, nieszkodliwy |
 | po PR 2 | (najpierw PR 5, PR 4, PR 3, jeśli scalone) revert PR 2 | brak issuera |
 | po PR 1 | (najpierw PR 5, PR 4, PR 3, PR 2, jeśli scalone) revert PR 1 | `helm uninstall`, CRD zostają; ponowna instalacja — przypadek do sprawdzenia (Zadanie 1, Rollback 1a) |

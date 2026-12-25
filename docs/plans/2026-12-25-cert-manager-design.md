@@ -501,8 +501,11 @@ Reguły, które dotyczą tego projektu:
 
 **Żaden klucz CA w łańcuchu nie jest P-256**, więc termin Chrome/Edge z 2027-03-15
 nie dotyczy tego łańcucha niezależnie od tego, czy obejmuje prywatne rooty. Dla
-porównania obecny liść (ręczny, z OPNsense) jest RSA 8192, nie ECDSA P-384 z
-polityki dla nowych certyfikatów; liść z cert-managera to poprawia.
+porównania obecny liść (ręczny, z OPNsense) jest RSA 8192 — siłą mieści się w
+regule przejściowej (P-384 albo RSA-3072), więc nie jest słaby. Różnice są dwie:
+forma wymagana od **nowych** certyfikatów z cert-managera to `ECDSA, size: 384,
+rotationPolicy: Always`, a klucz ręcznego liścia nie został wymieniony przy
+odnowieniu 2026-12-25 (Ryzyka). Liść z cert-managera usuwa obie.
 
 **Sealed Secrets.** Według handoffu kontroler sealed-secrets używa RSA; odczyt
 2026-12-25 potwierdza, że publiczny certyfikat kontrolera to RSA 4096 (Zadanie 0 planu
@@ -588,10 +591,10 @@ Jarvisa są `flux` i `helm` (odczyt 2026-12-25); brakuje `kustomize`, `yq`,
    Zadaniu 1.
 5. Założenie: żadne urządzenie odwiedzające `*.dev.home` (stary telewizor, drukarka)
    nie ma problemu z ECDSA P-384 ani z ograniczeniami nazw.
-7. Założenie (handoff, niezweryfikowane): RSA 4096 roota pozostaje bezpieczne do
+6. Założenie (handoff, niezweryfikowane): RSA 4096 roota pozostaje bezpieczne do
    planowej rotacji w 2033; termin Chrome/Edge 2027-03-15 dotyczy kluczy CA P-256.
    Łańcuch z tego planu jest bezpieczny w obu odczytaniach (brak P-256 w CA).
-6. Założenie: ograniczenie do `dev.home` wystarcza (przyszłe `*.home` w klastrze =
+7. Założenie: ograniczenie do `dev.home` wystarcza (przyszłe `*.home` w klastrze =
    nowy pośredni).
 
 Co zmieniłoby plan: wymóg TLS end-to-end dla `*.jabbas.eu` (→ ACME albo Cloudflare
