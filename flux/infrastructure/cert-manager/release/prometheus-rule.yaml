@@ -13,6 +13,11 @@ spec:
         - alert: CertManagerCertificateNotReady
           # Etykieta namespace to namespace poda cert-managera; prawdziwy namespace
           # Certificate jest w exported_namespace (scrape z honorLabels: false).
+          # Obie reguly Certificate zaleza od honorLabels: false w ServiceMonitor /
+          # VMServiceScrape. Zmiana honorLabels albo relabelingu wymaga
+          # rownoczesnej zmiany tych regul: bez etykiety exported_namespace
+          # "by (exported_namespace, name)" po cichu scali grupy po samym name,
+          # a adnotacje wyrenderuja pusty namespace.
           expr: max by (exported_namespace, name) (certmanager_certificate_ready_status{condition="False"}) == 1
           for: 15m
           labels:
