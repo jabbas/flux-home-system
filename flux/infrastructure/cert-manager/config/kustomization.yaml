@@ -5,3 +5,4 @@ resources:
   - jabbas-dev-home-ca.yaml
   - cluster-issuer.yaml
   - ca-rotation-rule.yaml
+  - dev-home-wildcard-certificate.yaml
