@@ -2,7 +2,7 @@
 
 Data: 2026-12-25
 Status: zatwierdzony do planu wdrożenia. D3 rozstrzygnięte 2026-12-25 przez Grzegorza
-(wariant B2). Przegląd `@reviewer` uwzględniony.
+(wariant B2). Dwie rundy przeglądu `@reviewer` uwzględnione.
 
 ## Cel
 
@@ -104,10 +104,10 @@ jeden `Certificate`, bez trust-managera, bez ACME, bez ingress-shim.
 | Decyzja | Wybór | Uzasadnienie |
 |---|---|---|
 | Źródło | Oficjalny chart `cert-manager` z rejestru OCI (Open Container Initiative) `oci://quay.io/jetstack/charts` (HelmRepository `type: oci`) | Rekomendowane przez dokumentację cert-managera dla Fluxa; repo ma już HelmRepository OCI (`tekton`) |
-| Wersja | **`v1.22.0`** (dokładny pin) | Wydana 2026-12-17; oficjalnie wspiera Kubernetes 1.34 → 1.38, testowana 1.34 → 1.37. 1.21 kończy się na 1.36 — odpada. W rejestrze są tagi `1.22.0` i `v1.22.0`; przypinamy `v1.22.0`, zgodnie z konwencją numeracji chartu jetstack. `helm pull` ani `kubeVersion` z `Chart.yaml` nie były sprawdzone — Zadanie 0 to weryfikuje |
+| Wersja | **`v1.22.0`** (dokładny pin) | Wydana 2026-12-17; oficjalnie wspiera Kubernetes 1.34 → 1.38, testowana 1.34 → 1.37. 1.21 kończy się na 1.36 — odpada. Przypinamy `v1.22.0`, zgodnie z konwencją numeracji chartu jetstack. Sprawdzone 2026-12-25 na serwerze (`helm show chart`): tag `v1.22.0` istnieje, `kubeVersion: '>= 1.22.0-0'`, jedyna zależność `vault-issuer` jest za warunkiem `externalIssuers.vault` (domyślnie wyłączona). Zadanie 0 powtarza odczyt przed PR 1 |
 | Łatki | Renovate (jak dla każdego chartu w repo) | Upstream ma otwarty tracker łatki 1.22.1; przyjdzie jako zwykły PR (pull request) Renovate — przegląd changelogu, zielony `validate`, merge. Żadnych osobnych reguł |
 | CRD | Przez Helm: `crds.enabled: true`, `crds.keep: true` | Jedna ścieżka instalacji i aktualizacji (CRD są szablonami, więc Helm je aktualizuje). `crds.keep` (domyślne od 1.15, ustawione jawnie, #2) dodaje `helm.sh/resource-policy: keep` — odinstalowanie albo remediacja Fluxa nie skasuje CRD razem ze wszystkimi `Certificate`. Osobna Kustomization na CRD = drugi mechanizm robiący to samo (#13) |
-| Namespace | `cert-manager`, PSA (Pod Security Admission) `restricted` | Chart od 1.10 ustawia non-root, `seccompProfile: RuntimeDefault`, `allowPrivilegeEscalation: false`. Zgodność renderu chartu z `restricted` jest **niezweryfikowana** — jeśli coś nie spełni profilu, instalacja padnie głośno (#10), a nie po cichu |
+| Namespace | `cert-manager`, PSA (Pod Security Admission) `restricted` | Chart ustawia non-root, `seccompProfile: RuntimeDefault`, `allowPrivilegeEscalation: false`, `capabilities.drop: [ALL]`. Statycznie sprawdzone 2026-12-25 (`helm template` z wartościami z planu): wszystkie cztery workloady (controller, webhook, cainjector, startupapicheck) mają te pola. Prawdziwa kontrola admission (serwer) dopiero przy instalacji — jeśli coś nie spełni profilu, instalacja padnie głośno (#10), a nie po cichu |
 | Leader election | `global.leaderElection.namespace: cert-manager` | Domyślnie `kube-system`; trzymamy wszystkie obiekty komponentu w jego namespace (#19) |
 | Repliki | 1 × controller, 1 × webhook, 1 × cainjector, **bez PDB** (PodDisruptionBudget) | Zalecenia upstreamu (2/3/2 + PDB) celują w wysoką dostępność (HA, high availability), gdzie niedostępny webhook blokuje zapis zasobów cert-managera. Tu: certyfikaty 90 dni z odnowieniem 30 dni przed końcem — minuty niedostępności przy restarcie węzła nic nie psują. PDB przy 1 replice blokowałby drenowanie węzła przy aktualizacji Talosa. Brak wymagania HA = brak HA |
 | Zasoby | requests/limits jak w planie (ok. 10m CPU, 32–64 Mi; limity 64–256 Mi) | Wzór z reszty repo (metallb, Traefik); weryfikacja `kubectl top` po tygodniu |
@@ -129,8 +129,8 @@ jeden `Certificate`, bez trust-managera, bez ACME, bez ingress-shim.
   key usage. Bez znaczenia dla TLS z ECDHE — tak wygląda poprawny certyfikat ECDSA.
 - Webhook waliduje ostrzej (duplikaty `dnsNames`/`ipAddresses`, `renewBefore`,
   `literalSubject`). Nasz `Certificate` ma jeden `dnsNames`, `renewBefore` (30 dni)
-  mniejsze niż `duration` (90 dni) i nie używa `literalSubject`. `flux-local` nie
-  uruchamia webhooka — ewentualne odrzucenie wyjdzie dopiero przy reconcile PR 3
+  mniejsze niż `duration` (90 dni) i nie używa `literalSubject`. Walidacja renderu
+  (`flux-local` w CI, lokalnie `flux-local` albo `flate`) nie uruchamia webhooka — ewentualne odrzucenie wyjdzie dopiero przy reconcile PR 3
   jako czerwona Kustomization (głośno, bez wpływu na Traefika, który jeszcze nie
   używa nowego Secretu).
 
@@ -173,7 +173,7 @@ całego łańcucha monitoringu (authentik, cloudnativepg…). Reguła rotacji CA
 `cert-manager-config` jest bezpieczna przechodnio: `cert-manager-config` zależy od
 `cert-manager-release`, który bez tych CRD nie zostanie Ready.
 
-**Okno między CRD (przegląd, M4):** oba CRD instaluje ten sam HelmRelease
+**Okno między CRD:** oba CRD instaluje ten sam HelmRelease
 `prometheus-operator-crds`, więc pojawiają się praktycznie razem — ale „praktycznie"
 to nie gwarancja. Gdyby Flux zastosował zestaw, gdy `PrometheusRule` już istnieje,
 a `ServiceMonitor` jeszcze nie, instalacja Helma padłaby; przy `retries: 3`
@@ -238,8 +238,12 @@ podpisanego przez `jabbas-ca`.
 - Wyciek klucza z klastra (Secret w etcd, SealedSecret w Git odszyfrowywalny kluczem
   sealed-secrets) pozwala podrobić tylko `*.dev.home` — pod warunkiem, że klient
   egzekwuje ograniczenia nazw. Ceremonia sprawdza to wektorami negatywnymi na trzech
-  weryfikatorach (OpenSSL 3, Go `crypto/x509`, Apple Security framework); jeśli
-  którykolwiek nie egzekwuje — stop i powrót do tej decyzji.
+  weryfikatorach (OpenSSL 3, Go `crypto/x509`, Apple Security framework). **Wszystkie
+  trzy wyniki są wymagane przed zapieczętowaniem klucza** — szczególnie Go, bo to
+  weryfikator apiservera, Grafany i Headlampa; bez Go na Macu test idzie na serwer
+  (same certyfikaty, bez kluczy). Brak wyniku któregokolwiek z trzech albo przyjęty
+  wektor negatywny — stop i powrót do tej decyzji. „Niesprawdzone" dopuszczamy tylko
+  dla weryfikatorów spoza ceremonii (Chrome, Firefox).
 - Ceremonię wykonuje **wyłącznie Grzegorz**.
 
 Uwaga z dokumentacji cert-managera: **CA Issuer nie sprawdza ograniczeń nazw przy
@@ -278,7 +282,8 @@ pośrednim podpisanym rootem z OPNsense. Klucz sealed-secrets nie jest regenerow
 przeglądarki zapisany od razu do tego katalogu (a nie do `~/Downloads`), klucz
 roota kasowany zaraz po podpisie, żadnego klucza w schowku ani w wierszu poleceń
 (polecenia zawierają tylko ścieżki, więc historia powłoki jest czysta — sprawdzamy
-`grep`), na koniec `rm -rf` katalogu. Jeśli eksport jednak wylądował w
+`grep` na plikach historii zsh i bash, wzorcem, który nie występuje dosłownie we
+własnym poleceniu), na koniec `rm -rf` katalogu. Jeśli eksport jednak wylądował w
 `~/Downloads` i w tym czasie zrobiła się kopia Time Machine — usunąć ten plik ze
 wszystkich kopii (przeglądarka Time Machine → plik → „Usuń wszystkie kopie
 zapasowe…").
@@ -290,10 +295,12 @@ Nowy `Certificate` `dev-home-wildcard` w `traefik-system`, Secret
 
 - `dnsNames: ["*.dev.home"]`, `commonName: "*.dev.home"` tylko dla czytelności
   (klienci ignorują CN, gdy jest SAN — Subject Alternative Name).
-  **Warunek (I5):** zbiór SAN obecnego certyfikatu (odczyt w Zadaniu 0) musi być
-  podzbiorem SAN nowego. Jeśli stary ma więcej (np. apeks `dev.home`), dopisujemy te
-  nazwy do `dnsNames` — o ile mieszczą się w `dev.home`; nazwy spoza `dev.home`
-  oznaczają stop i decyzję (pośredni ich nie podpisze skutecznie).
+  **Warunek pokrycia SAN (stary ⊆ nowy):** każda nazwa z SAN obecnego certyfikatu
+  (odczyt w Zadaniu 0) musi być pokryta przez SAN nowego — wprost albo przez
+  `*.dev.home`, który pokrywa dokładnie jeden poziom (`grafana.dev.home` tak; apeks
+  `dev.home` i `a.b.dev.home` nie). Nazwę niepokrytą, a mieszczącą się w `dev.home`,
+  dopisujemy do `dnsNames`; nazwa spoza `dev.home` oznacza stop i decyzję (pośredni
+  nie podpisze jej skutecznie).
 - `duration: 2160h` (90 dni), `renewBefore: 720h` (30 dni) — jawnie.
 - `privateKey: {algorithm: ECDSA, size: 256, rotationPolicy: Always}` — uzasadnienie
   krzywej w D1; nowy klucz przy każdym odnowieniu.
@@ -306,11 +313,13 @@ Trzy kroki, każdy osobnym PR:
    dev-home-wildcard-tls`. Traefik przeładowuje konfigurację dynamicznie (provider
    Kubernetes CRD obserwuje Secrety), bez restartu podów. Stary SealedSecret dalej
    istnieje — rollback = revert jednej linii.
-3. **Sprzątanie** — usunięcie `dev-home-default-certificate.yaml`. **Bramka (I4):**
+3. **Sprzątanie** — usunięcie `dev-home-default-certificate.yaml`. **Bramka
+   sprzątania:**
    dopiero gdy (a) `notAfter` starego certyfikatu jest zapisany w opisie PR,
    (b) wymuszone odnowienie nowego certyfikatu przeszło i Traefik podjął nowy
    Secret bez restartu, (c) minęły 24 h bez błędów `x509`. Wymuszone odnowienie
-   zamiast czekania 60 dni na pierwsze automatyczne — dowodzi tej samej ścieżki.
+   zamiast czekania 60 dni na pierwsze automatyczne — dowodzi tej samej ścieżki,
+   a czekanie mogłoby wypaść po `notAfter` starego certyfikatu i odebrać rollback.
 
 **Rollback po kroku 3 i ścieżka awaryjna.** Revert kroku 3 odtwarza stary
 SealedSecret, ale to rollback tylko do `notAfter` starego certyfikatu. Po tej dacie
@@ -371,7 +380,7 @@ istniejącego Alertmanagera z e-mailem):
 - `CertManagerMetricsAbsent` — brak `up{namespace="cert-manager"} == 1` przez 30 min;
   bez tego dwa powyższe milkną razem z cert-managerem (#10).
 
-**Przypomnienie o rotacji CA (I3)** — `PrometheusRule` `jabbas-ca-rotation`
+**Przypomnienie o rotacji CA** — `PrometheusRule` `jabbas-ca-rotation`
 (katalog config): `JabbasCaRotationDue`, wyrażenie `vector(time()) > <epoka>`, gdzie
 epoka = `notAfter` pośredniego − 115 dni (dla 2033-11-24 00:00 UTC: **2006467200 =
 2033-08-01 00:00 UTC**). cert-manager nie eksportuje metryki ważności CA, a eksporter
@@ -381,9 +390,33 @@ Dlaczego 115 dni: od dnia, w którym zostaje mniej niż 90 dni życia CA, nowo w
 liście (90 dni) przeżywają pośredni; alert ma przyjść wcześniej, z ok. 25 dniami
 zapasu. Opis alertu mówi, co zrobić: rotacja roota i pośredniego; do tego czasu
 można skrócić `duration` liścia tak, by nie przekraczał pozostałego życia CA.
-**Kryterium akceptacji:** reguła widoczna jako `VMRule`; zapytanie z wyrażeniem dziś
-zwraca pusty wynik, a z epoką w przeszłości (kontrola pozytywna) — wartość. Datę
-podbija się przy każdej rotacji CA (komentarz w pliku).
+**Kryterium akceptacji:** reguła **załadowana przez vmalert** (niżej); zapytanie z
+wyrażeniem dziś zwraca pusty wynik, a z epoką w przeszłości (kontrola pozytywna) —
+wartość. Datę podbija się przy każdej rotacji CA (komentarz w pliku).
+
+**Czy vmalert w ogóle ładuje reguły z namespace `cert-manager`.** Obiekt `VMRule` to
+jeszcze nie załadowana reguła: operator VictoriaMetrics wybiera `VMRule` dla `VMAlert`
+według `ruleSelector`, `ruleNamespaceSelector` i `selectAllByDefault` (oraz
+`WATCH_NAMESPACE` operatora). Stan sprawdzony 2026-12-25:
+
+- `flux/infrastructure/victoria-metrics/release.yaml` nie ustawia żadnego z tych pól;
+  `VMAlert` `vm` (odczyt z klastra) ma `selectAllByDefault: true` z wartości
+  domyślnych chartu `victoria-metrics-k8s-stack`, bez `ruleSelector` i
+  `ruleNamespaceSelector`;
+- deployment operatora nie ma zmiennej `WATCH_NAMESPACE`;
+- według tabeli w dokumentacji operatora (`docs/resources/vmalert.md`, „Rules") ta
+  kombinacja oznacza **wszystkie `VMRule` w klastrze**.
+
+Wniosek: **bez etykiet i bez zmiany wartości `vm-stack`** — reguły z `cert-manager`
+powinny zostać wybrane. Ale wszystkie 36 dzisiejszych `VMRule` leży w
+`victoria-metrics`, więc ładowanie z innego namespace nie jest jeszcze potwierdzone
+w praktyce, a cicha zmiana domyślnej wartości chartu przy aktualizacji wyłączyłaby
+nasze alerty bez żadnego błędu (#10). Dlatego kryterium akceptacji obu PR-ów z
+regułami (PR 1, PR 2) to **obecność naszych grup w `/api/v1/rules` vmalerta**
+(odczyt przez proxy usługi `vmalert-vm:8080` w `kubectl get --raw`, bez mutacji), ze
+stanem `health: ok` — nie samo istnienie obiektu `VMRule`. Jeśli grup nie ma:
+najpierw diagnoza (status `VMRule`, logi operatora), potem ewentualnie jawne
+`ruleNamespaceSelector: {}` w wartościach `vm-stack` osobnym PR.
 
 Nazwy metryk i etykiet są weryfikowane w VictoriaMetrics: `up` w Zadaniu 1 planu,
 `certmanager_certificate_*` po wystawieniu pierwszego `Certificate` (Zadanie 4).
@@ -397,7 +430,8 @@ Nazwy metryk i etykiet są weryfikowane w VictoriaMetrics: `up` w Zadaniu 1 plan
 | Pośredni CA wygasa z rootem 2033-11-24; CA Issuer wystawia liście dłuższe niż CA | Po ok. 2033-08-26 nowe liście przeżywają łańcuch | Alert `JabbasCaRotationDue` od 2033-08-01 (D7); właściciel: Grzegorz |
 | Wyciek klucza pośredniego (etcd, klucz sealed-secrets) | Fałszywe certyfikaty `*.dev.home` | Ograniczenie nazw; zakres `strict` SealedSecretu |
 | Wyciek klucza roota przy ceremonii | Podrobienie dowolnej domeny | Eksport prosto do katalogu tymczasowego poza iCloud i Time Machine, skasowanie po podpisie, kontrola historii/schowka (D3) |
-| Stary certyfikat wygasa przed sprzątaniem albo rollbackiem | Revert kroku 3 nic nie daje | Bramka I4 + ścieżka awaryjna (D4) |
+| Stary certyfikat wygasa przed sprzątaniem albo rollbackiem | Revert kroku 3 nic nie daje | Bramka sprzątania + ścieżka awaryjna (D4) |
+| vmalert nie ładuje reguł z `cert-manager` (selektory, zmiana domyślnej wartości chartu `vm-stack`) | Wszystkie alerty z D7 milczą bez błędu | Kryterium akceptacji: grupy widoczne w `/api/v1/rules` vmalerta (D7), powtarzane po każdej aktualizacji `vm-stack` |
 | Świeży bootstrap: certyfikat pojawia się po `victoria-metrics` | Minuty bez zaufanego TLS na `*.dev.home` | Akceptowalne, opisane w D2 |
 | Usunięcie Kustomization z żywymi obiektami | Prune całego inwentarza | Reguła z AGENTS.md: `prune: false` + `deletionPolicy: Orphan` osobnym, już zreconcilowanym commitem — gdy celem jest zachowanie obiektów |
 | Dwie kopie `jabbas-ca` reflektowane do `grafana` | Nieokreślony właściciel Secretu | Zadanie 0 sprawdza; naprawa osobną zmianą w `flux-homeapps` |
@@ -406,18 +440,20 @@ Nazwy metryk i etykiet są weryfikowane w VictoriaMetrics: `up` w Zadaniu 1 plan
 
 | Etap | PR | Zawartość | Kto / status |
 |---|---|---|---|
-| 0 | — | Odczyty: obecny certyfikat (wystawca, `notAfter`, SAN), hosty, sekrety TLS spoza Git, weryfikacja chartu `v1.22.0` | Jarvis (odczyty); weryfikacja chartu na Macu (Helm) |
+| 0 | — | Odczyty: obecny certyfikat (wystawca, `notAfter`, SAN), hosty, sekrety TLS spoza Git, weryfikacja chartu `v1.22.0` | Jarvis (odczyty, `helm show`/`helm template` na serwerze), selektory vmalert |
 | 1a | PR 1 | `cert-manager-release` + HelmRepository + alerty | Jarvis przygotowuje, **merge: Grzegorz** |
 | 1b | PR 2 | Ceremonia pośredniego CA (B2), SealedSecret, `ClusterIssuer`, reguła rotacji, `cert-manager-config` | **Decyzja podjęta (B2); ceremonia: wyłącznie Grzegorz** — Etap czeka już tylko na jej wykonanie. Gałąź i PR: Jarvis; merge: Grzegorz |
 | 2a | PR 3 | `Certificate` obok | merge: Grzegorz; odczyt Secretu do weryfikacji łańcucha **pyta o zgodę** |
 | 2b | PR 4 | Przełączenie `tlsStore` | merge: Grzegorz; test logowania OIDC: Grzegorz |
 | — | — | Wymuszone odnowienie (`cmctl renew`) | Grzegorz na Macu |
-| 2c | PR 5 | Usunięcie SealedSecretu, aktualizacja `AGENTS.md` | po bramce I4; merge: Grzegorz |
+| 2c | PR 5 | Usunięcie SealedSecretu, aktualizacja `AGENTS.md` | po bramce sprzątania; merge: Grzegorz |
 
-Każda mutacja klastra poza Gitem (`flux reconcile`, `kubectl delete`, odczyt wartości
-Secretu) pyta o zgodę i jest tak oznaczona w planie. Flux i Helm nie są zainstalowane
-na serwerze Jarvisa (do potwierdzenia w Zadaniu 0) — reconcile i `helm show` z Maca
-albo czekanie na `interval: 1m`.
+Każda mutacja klastra poza Gitem (`flux reconcile`, `cmctl renew`, `kubectl delete`)
+i każdy odczyt wartości Secretu jest w planie oznaczony **[ZGODA]**. `flux reconcile`
+to mutacja (adnotacja na obiekcie), więc nie jest wyjątkiem: domyślna droga po
+merge'u to czekanie na `interval: 1m`, reconcile ręczny tylko z [ZGODA]. Na serwerze
+Jarvisa są `flux` i `helm` (odczyt 2026-12-25); brakuje `kustomize`, `yq`,
+`yamllint` i `go` — Zadanie 0 je instaluje albo zaznacza brak.
 
 ## Założenia i otwarte pytania
 
@@ -428,9 +464,10 @@ albo czekanie na `interval: 1m`.
 2. Czy na klastrze są ręcznie utworzone sekrety `kubernetes.io/tls` spoza Git —
    Zadanie 0. Każdy znaleziony dostaje wiersz w inwentaryzacji przed Etapem 2.
 3. Która kopia `jabbas-ca` jest właścicielem Secretu w `grafana` — Zadanie 0.
-4. Zgodność renderu chartu `v1.22.0` z PSA `restricted` i konwersja
-   `ServiceMonitor`/`PrometheusRule` → `VMServiceScrape`/`VMRule` — niezweryfikowane,
-   sprawdzane w Zadaniu 1.
+4. Przyjęcie podów chartu `v1.22.0` przez admission PSA `restricted` (render
+   statycznie zgodny), konwersja `ServiceMonitor`/`PrometheusRule` →
+   `VMServiceScrape`/`VMRule` i załadowanie reguł przez vmalert — sprawdzane w
+   Zadaniu 1.
 5. Założenie: żadne urządzenie odwiedzające `*.dev.home` (stary telewizor, drukarka)
    nie ma problemu z ECDSA ani z ograniczeniami nazw.
 6. Założenie: ograniczenie do `dev.home` wystarcza (przyszłe `*.home` w klastrze =

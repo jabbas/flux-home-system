@@ -39,11 +39,17 @@ Uwagi:
 - Każde polecenie `kubectl` ma `--context admin@k8s`, czasownik na początku.
   **Jedyny wyjątek:** `kubectl create secret … --dry-run=client` w ceremonii — działa
   lokalnie, nie łączy się z klastrem, więc kontekst nie ma znaczenia.
-- Na serwerze najpewniej **nie ma `flux` ani `helm`** (Zadanie 0 Krok 1 to sprawdza).
-  Reconcile po merge'u: czekać na `interval: 1m` albo Host: Mac
+- Na serwerze są `flux` i `helm`; brakuje `kustomize`, `yq`, `yamllint` i `go`
+  (odczyt 2026-12-25 — Zadanie 0 Krok 1 sprawdza ponownie i instaluje).
+- Reconcile po merge'u: domyślnie czekać na `interval: 1m` (Flux sam pobiera `main`).
+  Ręczny reconcile to mutacja klastra — **[ZGODA]**:
   `flux reconcile kustomization flux-system --namespace flux-system --with-source`.
-- Jeśli na serwerze brakuje `helm`/`kustomize` dla `flux-local`, bramką renderowania
-  jest workflow `validate` na PR (ten sam `flux-local test`).
+- Walidacja renderu: `uvx flux-local test --enable-helm --path flux/cluster --sources flux-system`
+  (ten sam test co workflow `validate` w CI; potrzebuje `helm` i `kustomize`).
+  Jeśli jest `flate`, można też `flate test all --path flux/cluster` — zgodnie z
+  `AGENTS.md` jedynym dopuszczalnym niepowodzeniem jest tam `OCIRepository
+  homebudget/homebudget` i zablokowany przez niego HelmRelease. Gdy lokalnie nie da
+  się uruchomić żadnego, bramką jest workflow `validate` na PR.
 - Pliki tymczasowe na serwerze tylko w `$TMPDIR/opencode/cert-manager/`
   (`mkdir -p $TMPDIR/opencode/cert-manager`); pliki tworzy się narzędziem zapisu
   albo przekierowaniem wyjścia prawdziwego narzędzia (`openssl`, `kubectl`, `gh`).
@@ -85,12 +91,21 @@ Wyniki zapisuj do `$TMPDIR/opencode/cert-manager/recon.md` — trafią do opisu 
 
 ```bash
 mkdir -p $TMPDIR/opencode/cert-manager
-command -v flux helm kustomize yq go openssl
+command -v flux helm kustomize yq yamllint go jq openssl uvx
 kubectl version --context admin@k8s
 ```
 
-Oczekiwane: lista dostępnych narzędzi (brak `flux`/`helm` jest spodziewany);
-`Server Version: v1.37.x`.
+Oczekiwane: `Server Version: v1.37.x`; `command -v` wypisuje ścieżkę każdego
+dostępnego narzędzia. Brakujące z `kustomize`, `yq`, `yamllint` instaluje
+(oficjalne pakiety Arch, bez pytania, ale `pacman -Syu` aktualizuje cały system —
+odnotuj w raporcie):
+
+```bash
+sudo jarvis-pacman install kustomize go-yq yamllint
+```
+
+`go` tylko wtedy, gdy Grzegorz przekaże test weryfikatora Go na serwer (Zadanie 2
+Krok 10).
 
 - [ ] **Krok 2: Obecny certyfikat Traefika — wystawca, ważność, pełny SAN** — Host: serwer
 
@@ -110,23 +125,31 @@ Bramki:
 - `issuer` ≠ `CN=jabbas-ca` (np. istnieje już jakieś pośrednie) → stop, decyzja Grzegorza.
 - `notAfter` < 60 dni od dziś → poinformuj Grzegorza: Etap 2 ma pierwszeństwo, a
   stary certyfikat nie posłuży długo jako rollback (design D4).
-- SAN zawiera coś poza `*.dev.home` → każda nazwa w `dev.home` trafia do `dnsNames`
-  w Zadaniu 4; nazwa spoza `dev.home` → stop, decyzja.
+- Każda nazwa SAN starego certyfikatu, której **nie pokrywa** `*.dev.home` (wildcard
+  pokrywa dokładnie jeden poziom: `grafana.dev.home` tak, apeks `dev.home` i
+  `a.b.dev.home` nie), a która leży w `dev.home` → dopisz ją do `dnsNames` w
+  Zadaniu 4 (warunek stary ⊆ nowy, design D4). Nazwa spoza `dev.home` → stop, decyzja.
 
 - [ ] **Krok 3: Hosty — jednopoziomowe i pokryte przez SAN** — Host: serwer
 
 ```bash
-grep -rhoE 'host: *[a-z0-9.*-]+' flux ../flux-homeapps | sort -u
-grep -rln 'kind: IngressRoute' flux ../flux-homeapps
-kubectl get ingresses --all-namespaces --output 'jsonpath={range .items[*]}{range .spec.rules[*]}{.host}{"\n"}{end}{end}' --context admin@k8s
+kubectl get ingresses --all-namespaces --output 'jsonpath={range .items[*]}{.spec.ingressClassName} {range .spec.rules[*]}{.host} {end}{"\n"}{end}' --context admin@k8s
 kubectl get ingressroutes.traefik.io --all-namespaces --context admin@k8s
+grep -rhoE '[a-z0-9.*-]*dev\.home' flux ../flux-homeapps | sort -u
+grep -rln 'kind: IngressRoute' flux ../flux-homeapps
 ```
 
-Oczekiwane: hosty wyłącznie `<nazwa>.dev.home` (jeden poziom pod `dev.home`;
-w repo: `authentik`, `grafana`, `headlamp`, `tekton`, `vmui`, `firecrawl`) albo
-`*.jabbas.eu` (Cloudflare, bez TLS w klastrze); brak `IngressRoute` (pusty grep,
-`No resources found` albo brak CRD). Host wielopoziomowy (`a.b.dev.home`) → wildcard
-go nie pokrywa: dopisz go do `dnsNames` w Zadaniu 4.
+Źródłem prawdy jest pierwsze polecenie (żywe Ingressy); `grep` po `dev\.home` w obu
+repo łapie też nazwy spoza pola `host:` (OIDC, wartości chartów), których
+`kubectl` nie pokaże.
+
+Oczekiwane: na `traefik-internal` wyłącznie jednopoziomowe `<nazwa>.dev.home`
+(odczyt 2026-12-25: `authentik`, `firecrawl`, `grafana`, `headlamp`, `httpbin`,
+`tekton`, `vmui`); hosty publiczne (`*.jabbas.eu`, `jabbas.eu`, `dziegielew.ski`,
+`www.dziegielew.ski`) wyłącznie na `traefik-external` (Cloudflare, bez TLS w klastrze);
+brak `IngressRoute` (pusty grep, `No resources found` albo brak CRD). Host
+wielopoziomowy (`a.b.dev.home`) albo apeks `dev.home` → wildcard go nie pokrywa:
+dopisz go do `dnsNames` w Zadaniu 4.
 
 - [ ] **Krok 4: Sekrety TLS spoza Git** — Host: serwer
 
@@ -155,29 +178,36 @@ Odczytaj adnotację `reflector.v1.k8s.emberstack.com/reflects` (`shared-secrets/
 czy `internal-apps/jabbas-ca`). Znalezisko dla Grzegorza do osobnej poprawki w
 `flux-homeapps` — nie blokuje planu.
 
-- [ ] **Krok 7: Serwis kontrolera sealed-secrets** — Host: serwer
+- [ ] **Krok 7: Serwis i publiczny certyfikat kontrolera sealed-secrets** — Host: serwer
 
 ```bash
 kubectl get services --namespace kube-system --context admin@k8s
 ```
 
-Oczekiwane: serwis `sealed-secrets-controller`. Inna nazwa → popraw Zadanie 2 Krok 1.
+```bash
+kubectl get --raw '/api/v1/namespaces/kube-system/services/sealed-secrets-controller:8080/proxy/v1/cert.pem' --context admin@k8s >$TMPDIR/opencode/cert-manager/sealed-secrets.pem
+openssl x509 -in $TMPDIR/opencode/cert-manager/sealed-secrets.pem -noout -subject -enddate -fingerprint -sha256
+```
 
-- [ ] **Krok 8: Weryfikacja chartu `v1.22.0`** — Host: Mac (Helm); alternatywa dla wartości: serwer
+Oczekiwane: serwis `sealed-secrets-controller` (port `8080`); publiczny certyfikat
+sealed-secrets pobrany przez proxy usługi (odczyt, bez mutacji), ważny (odczyt
+2026-12-25: do 2035-07-26). Zapisz odcisk do `recon.md` — Grzegorz porówna go w
+Zadaniu 2 Krok 1. Inna nazwa serwisu → popraw Zadanie 2 Krok 1.
+
+- [ ] **Krok 8: Weryfikacja chartu `v1.22.0`** — Host: serwer
+
+Jedna ścieżka pliku wartości i renderu: `$TMPDIR/opencode/cert-manager/`.
 
 ```bash
+mkdir -p $TMPDIR/opencode/cert-manager
 helm show chart oci://quay.io/jetstack/charts/cert-manager --version v1.22.0
-helm show values oci://quay.io/jetstack/charts/cert-manager --version v1.22.0 > cert-manager-values.yaml
+helm show values oci://quay.io/jetstack/charts/cert-manager --version v1.22.0 >$TMPDIR/opencode/cert-manager/values.yaml
 ```
 
-Oczekiwane: `version: v1.22.0`; jeśli jest `kubeVersion`, obejmuje 1.37. Bez Helma
-(serwer) wartości z repozytorium upstreamu:
+Oczekiwane: `version: v1.22.0`, `kubeVersion` obejmuje 1.37 (odczyt 2026-12-25:
+`'>= 1.22.0-0'`); zależność `vault-issuer` tylko za warunkiem `externalIssuers.vault`.
 
-```bash
-gh api 'repos/cert-manager/cert-manager/contents/deploy/charts/cert-manager/values.yaml?ref=v1.22.0' -H 'Accept: application/vnd.github.raw' >$TMPDIR/opencode/cert-manager/values.yaml
-```
-
-Sprawdzenie kluczy użytych w `release.yaml` (na pobranym pliku):
+Sprawdzenie kluczy użytych w `release.yaml` na pobranym pliku:
 
 ```bash
 yq '.crds.enabled, .crds.keep, .global.leaderElection.namespace, .replicaCount, .enableCertificateOwnerRef, .extraArgs, .resources, .prometheus.enabled, .prometheus.servicemonitor.enabled, .webhook.replicaCount, .webhook.resources, .cainjector.replicaCount, .cainjector.resources, .startupapicheck.resources' $TMPDIR/opencode/cert-manager/values.yaml
@@ -185,6 +215,47 @@ yq '.crds.enabled, .crds.keep, .global.leaderElection.namespace, .replicaCount, 
 
 Oczekiwane: 14 wartości, **żadna nie jest `null`** (`{}`/`[]`/`false` są w porządku).
 `null` = klucz nie istnieje w tej wersji → stop, dostosuj `release.yaml`.
+
+Render z wartościami z planu — sekcję `values:` z Zadania 1 Krok 3 zapisz narzędziem
+zapisu do `$TMPDIR/opencode/cert-manager/release-values.yaml` (bez wcięcia `values:`):
+
+```bash
+helm template cert-manager oci://quay.io/jetstack/charts/cert-manager --version v1.22.0 --namespace cert-manager --kube-version 1.37.0 --api-versions monitoring.coreos.com/v1 --values $TMPDIR/opencode/cert-manager/release-values.yaml --output-dir $TMPDIR/opencode/cert-manager/render
+grep -rh -E 'runAsNonRoot|allowPrivilegeEscalation|type: RuntimeDefault|- ALL|controllers=|leader-election-namespace|resource-policy' $TMPDIR/opencode/cert-manager/render | sort | uniq -c
+```
+
+Oczekiwane (sprawdzone 2026-12-25): po `4` wiersze `runAsNonRoot: true`,
+`allowPrivilegeEscalation: false`, `type: RuntimeDefault`, `- ALL` (controller,
+webhook, cainjector, startupapicheck — profil PSA `restricted`); `1` ×
+`--controllers=*,-ingress-shim`; `2` × `--leader-election-namespace=cert-manager`;
+`6` × `helm.sh/resource-policy: keep` (po jednym na CRD); w `render/` jest
+`servicemonitor.yaml`. Wiersze `runAsNonRoot:` bez wartości pochodzą ze schematów CRD
+— pomiń je.
+
+- [ ] **Krok 9: Jak vmalert wybiera reguły** — Host: serwer
+
+```bash
+kubectl get vmalert --namespace victoria-metrics --output yaml --context admin@k8s
+kubectl get deployment vm-stack-victoria-metrics-operator --namespace victoria-metrics --output 'jsonpath={.spec.template.spec.containers[0].env}' --context admin@k8s
+grep -n -E 'selectAllByDefault|ruleSelector|ruleNamespaceSelector' flux/infrastructure/victoria-metrics/release.yaml
+```
+
+Oczekiwane (odczyt 2026-12-25): w `spec` `VMAlert` `vm` jest `selectAllByDefault: true`
+i **nie ma** `ruleSelector` ani `ruleNamespaceSelector`; w `env` operatora nie ma
+`WATCH_NAMESPACE`; `grep` w repo nic nie zwraca (wartość domyślna chartu). Ta
+kombinacja wybiera wszystkie `VMRule` w klastrze (design D7) — **żadnych etykiet ani
+zmian wartości `vm-stack`**. Inny wynik (selektor zdefiniowany, `selectAllByDefault:
+false`, `WATCH_NAMESPACE` ustawione) → stop: dobierz etykiety `PrometheusRule` do
+`ruleSelector` albo zaproponuj osobny PR z `ruleNamespaceSelector: {}`, decyzja
+Grzegorza. Zapisz wynik do `recon.md`.
+
+Stan bazowy ładowania reguł (do porównania po PR 1):
+
+```bash
+kubectl get --raw '/api/v1/namespaces/victoria-metrics/services/vmalert-vm:8080/proxy/api/v1/rules' --context admin@k8s | jq '.data.groups | length'
+```
+
+Oczekiwane: liczba grup (odczyt 2026-12-25: `36`).
 
 ---
 
@@ -453,10 +524,12 @@ Oczekiwane: brak błędów (`error`) w nowych plikach; ostrzeżenia `line-length
 w istniejących SealedSecretach.
 
 ```bash
-grep -rnE '<[A-Z_]+>' flux
+grep -rnE '<[A-Za-z_ …-]+>' flux/infrastructure/cert-manager flux/infrastructure/sources/cert-manager.yaml flux/cluster/infrastructure.yaml
 ```
 
-Oczekiwane: brak wyników (żadnego niewypełnionego placeholdera).
+Oczekiwane: brak wyników (żadnego niewypełnionego placeholdera). Grep tylko po
+zmienianych plikach — w całym `flux/` trafiłby w istniejące
+`flux/cluster/flux-system/gotk-components.yaml` i `authentik/chart/templates/NOTES.txt`.
 
 ```bash
 kustomize build flux/infrastructure/cert-manager/release
@@ -556,6 +629,19 @@ kubectl get vmservicescrape,vmrule --namespace cert-manager --context admin@k8s
 
 Oczekiwane: po jednym obiekcie każdego rodzaju (drugi wiersz = konwersja zadziałała).
 
+Reguły **załadowane przez vmalert**, nie tylko istniejące jako obiekty (design D7):
+
+```bash
+kubectl get --raw '/api/v1/namespaces/victoria-metrics/services/vmalert-vm:8080/proxy/api/v1/rules' --context admin@k8s | jq -r '.data.groups[] | select(.name == "cert-manager") | .rules[] | "\(.name) \(.health) \(.lastError)"'
+```
+
+Oczekiwane (do kilku minut po pojawieniu się `VMRule`): trzy wiersze —
+`CertManagerCertificateNotReady ok`, `CertManagerCertificateExpiringSoon ok`,
+`CertManagerMetricsAbsent ok` — z pustym `lastError`. Pusty wynik = vmalert nie
+załadował grupy → stop przed PR 2: sprawdź `kubectl describe vmrule cert-manager
+--namespace cert-manager --context admin@k8s` i logi operatora, wróć do Zadania 0
+Krok 9. Liczba grup (zapytanie z Zadania 0 Krok 9) wzrosła o 1.
+
 ```bash
 kubectl get --raw '/api/v1/namespaces/victoria-metrics/services/vmselect-ingress:8481/proxy/select/0/prometheus/api/v1/query?query=up%7Bnamespace%3D%22cert-manager%22%7D' --context admin@k8s
 ```
@@ -564,8 +650,9 @@ Oczekiwane (po kilku minutach scrapowania): `"status":"success"` i wynik z warto
 `"1"`. Pusty wynik → diagnozuj `VMServiceScrape` przed przejściem dalej. Metryki
 `certmanager_certificate_*` pojawią się dopiero po pierwszym `Certificate` (Zadanie 4).
 
-**Kryterium sukcesu Etapu 1a:** wszystko powyżej zgodne, żadnych zmian w działaniu
-Traefika (cert-manager niczego jeszcze nie wystawia).
+**Kryterium sukcesu Etapu 1a:** wszystko powyżej zgodne — w tym grupa
+`cert-manager` załadowana przez vmalert z trzema regułami `health ok` — i żadnych
+zmian w działaniu Traefika (cert-manager niczego jeszcze nie wystawia).
 
 **Rollback 1a:** [ZGODA] revert PR 1. Flux przytnie HelmRelease → `helm uninstall`;
 CRD zostają (`keep`). Nic od nich nie zależy. Pełne usunięcie CRD tylko ręcznie,
@@ -584,21 +671,42 @@ poprawienie ich to mutacja [ZGODA].
 ## Zadanie 2: ceremonia pośredniego CA (B2) — Host: Mac, **wyłącznie Grzegorz** [ZGODA]
 
 Wymaga klucza prywatnego `jabbas-ca` z OPNsense. Wymagany OpenSSL 3.x
-(`openssl version`; `/usr/bin/openssl` na macOS to LibreSSL — użyj OpenSSL 3
-z Homebrew, `brew install openssl@3`, i upewnij się, że jest pierwszy w `PATH`).
-**Wszystkie kroki w jednym oknie terminala** — `WORKDIR` żyje tylko w tej sesji.
-Klon repo na Macu: `~/Projects/flux-home-system` (aktualny `main`).
+(`/usr/bin/openssl` na macOS to LibreSSL — użyj OpenSSL 3 z Homebrew,
+`brew install openssl@3`, i upewnij się, że jest pierwszy w `PATH`).
+**Wszystkie kroki w jednym oknie terminala** — `WORKDIR` i `INBOX` żyją tylko w tej
+sesji. Klon repo na Macu: `~/Projects/flux-home-system` (aktualny `main`).
 
-- [ ] **Krok 1: Katalog roboczy (lokalny, poza iCloud i Time Machine)**
+- [ ] **Krok 0: Narzędzia**
+
+```bash
+command -v openssl kubectl kubeseal yq security tmutil go
+openssl version
+```
+
+Oczekiwane: ścieżka dla każdego z `openssl`, `kubectl`, `kubeseal`, `yq`, `security`,
+`tmutil`; `openssl version` → `OpenSSL 3.x` (nie `LibreSSL`). `go` jest opcjonalny:
+bez niego Krok 10 idzie ścieżką serwerową (obowiązkowo). Brak któregokolwiek z
+pozostałych → zainstaluj (`brew install openssl@3 kubeseal yq`) przed Krokiem 1.
+`kubeseal` działa w tej ceremonii wyłącznie offline (`--cert`), więc jego obsługa
+`--context` nie ma znaczenia.
+
+- [ ] **Krok 1: Katalog roboczy (lokalny, poza iCloud i Time Machine) i inbox**
 
 ```bash
 WORKDIR=$(mktemp -d) && cd "$WORKDIR" && umask 077 && echo "$WORKDIR"
 tmutil addexclusion "$WORKDIR"
-kubeseal --fetch-cert --controller-name sealed-secrets-controller --controller-namespace kube-system --context admin@k8s > sealed-secrets.pem
+INBOX=/Volumes/<udział-workspace>/inbox
+test -d "$INBOX" && echo "inbox OK"
+kubectl get --raw '/api/v1/namespaces/kube-system/services/sealed-secrets-controller:8080/proxy/v1/cert.pem' --context admin@k8s > sealed-secrets.pem
+openssl x509 -in sealed-secrets.pem -noout -enddate -fingerprint -sha256
 ```
 
 `mktemp -d` daje katalog pod `/var/folders/…` — lokalny dysk, poza iCloud i poza
-workspace Jarvisa (NFS).
+workspace Jarvisa (NFS). `INBOX` to `inbox/` workspace Jarvisa zamontowany na Macu
+(wpisz rzeczywistą ścieżkę udziału); trafiają tam wyłącznie dane publiczne i
+zaszyfrowany SealedSecret. Oczekiwane: `inbox OK`; odcisk certyfikatu sealed-secrets
+taki sam jak w `recon.md` z Zadania 0 Krok 7 (Jarvis poda go przed ceremonią). Inny →
+STOP (zapieczętowałbyś kluczem, którego kontroler nie zna).
 
 - [ ] **Krok 2: Eksport z OPNsense prosto do `WORKDIR`**
 
@@ -610,7 +718,7 @@ W OPNsense: System → Trust → Authorities → wiersz `jabbas-ca`:
 W oknie zapisu przeglądarki wskaż wprost `WORKDIR` (ścieżka z `echo` w Kroku 1).
 **Nie zapisuj do `~/Downloads` i nie kopiuj klucza przez schowek.**
 
-- [ ] **Krok 3: To jest ten sam `jabbas-ca`, któremu ufa klaster (I1)**
+- [ ] **Krok 3: To jest ten sam `jabbas-ca`, któremu ufa klaster**
 
 ```bash
 openssl x509 -in jabbas-ca.crt -noout -subject -enddate -fingerprint -sha256
@@ -625,7 +733,7 @@ Oczekiwane: `subject=… CN=jabbas-ca`, `notAfter=Nov 25 20:12:17 2033 GMT`, **c
 identyczne odciski SHA-256**. **Różne → STOP:** OPNsense trzyma inne CA niż to,
 któremu ufają apiserver, containerd i konsumenci w klastrze.
 
-- [ ] **Krok 4: Klucz pasuje do certyfikatu roota (I1)**
+- [ ] **Krok 4: Klucz pasuje do certyfikatu roota**
 
 ```bash
 openssl x509 -in jabbas-ca.crt -noout -pubkey | openssl sha256
@@ -682,7 +790,7 @@ pośredniego.
 ```bash
 openssl verify -CAfile jabbas-ca.crt intermediate.crt
 openssl x509 -in intermediate.crt -noout -enddate -dateopt iso_8601
-openssl x509 -in intermediate.crt -noout -text | grep -A3 -E 'Basic Constraints|Key Usage|Name Constraints'
+openssl x509 -in intermediate.crt -noout -text | sed -n '/X509v3 extensions/,/Signature Algorithm/p'
 ```
 
 Oczekiwane: `intermediate.crt: OK`; `notAfter=2033-11-2…` — **nie później niż
@@ -690,33 +798,41 @@ Oczekiwane: `intermediate.crt: OK`; `notAfter=2033-11-2…` — **nie później 
 Sign`; w `Name Constraints`: `Permitted: DNS:dev.home` oraz `Excluded:
 IP:0.0.0.0/0.0.0.0` i `IP:0:0:0:0:0:0:0:0/0:0:0:0:0:0:0:0`. Brak wpisu IPv6 albo inny
 zapis → wektor `IP:fd00::1` w Kroku 8 rozstrzyga, czy wykluczenie działa.
-(`grep` na `-text` zamiast `-ext` z listą — działa tak samo na każdej wersji OpenSSL 3.)
+`sed` wypisuje całą sekcję rozszerzeń (do `Signature Algorithm`), bo `Name
+Constraints` zajmuje pięć wierszy. Sprawdzone 2026-12-25 na OpenSSL 4.1.1
+(serwer, testowy root): ten zapis `nameConstraints` daje dokładnie
+`Permitted: DNS:dev.home` i oba wpisy `Excluded: IP:…`.
 
-- [ ] **Krok 8: Wektory negatywne OpenSSL (NAJPIERW) (I2)**
+- [ ] **Krok 8: Wektory negatywne OpenSSL (NAJPIERW)**
 
 Każdy testowy liść ma dozwoloną nazwę `test.dev.home` **plus jedno naruszenie** —
-porażka może więc wynikać wyłącznie z ograniczeń nazw.
+porażka może więc wynikać wyłącznie z ograniczeń nazw. Liście mają rozszerzenia
+prawdziwego certyfikatu serwera (`CA:FALSE`, `digitalSignature`, `serverAuth`), żeby
+weryfikatory z polityką TLS (Go, Apple `-p ssl`) nie odrzucały ich z innego powodu —
+inaczej fałszywy STOP w testach pozytywnych.
 
 ```bash
 openssl req -new -newkey ec -pkeyopt ec_paramgen_curve:P-256 -nodes -keyout test.key -subj "/CN=test" -out test.csr
+printf '%s\n' 'basicConstraints = critical, CA:FALSE' 'keyUsage = critical, digitalSignature' 'extendedKeyUsage = serverAuth' > leaf-base.ext
 for SAN in 'DNS:evil.example.com' 'DNS:x.dev.home.evil.com' 'DNS:*.dev.home.evil.com' 'IP:10.1.200.1' 'IP:fd00::1'; do
   NAME=$(printf '%s' "$SAN" | tr -c 'a-zA-Z0-9' '_')
-  printf 'subjectAltName = DNS:test.dev.home, %s\n' "$SAN" > "bad-$NAME.ext"
+  { cat leaf-base.ext; printf 'subjectAltName = DNS:test.dev.home, %s\n' "$SAN"; } > "bad-$NAME.ext"
   openssl x509 -req -in test.csr -CA intermediate.crt -CAkey intermediate.key -set_serial 0x$(openssl rand -hex 8) -days 1 -extfile "bad-$NAME.ext" -out "bad-$NAME.crt"
   echo "== $SAN"; openssl verify -CAfile jabbas-ca.crt -untrusted intermediate.crt "bad-$NAME.crt"
 done
 ```
 
-Oczekiwane: dla **każdego** z pięciu — błąd `permitted subtree violation` albo
-`excluded subtree violation`, nigdy `OK`. Którykolwiek `OK` → STOP, nie seal'uj,
-powrót do D3.
+Oczekiwane: dla **każdego** z pięciu — błąd `permitted subtree violation` (trzy
+wektory DNS) albo `excluded subtree violation` (oba IP), nigdy `OK`. Którykolwiek
+`OK` → STOP, nie seal'uj, powrót do D3. (Ten sam zestaw sprawdzony 2026-12-25 na
+OpenSSL 4.1.1 z testowym rootem: dokładnie te komunikaty.)
 
 - [ ] **Krok 9: Wektory pozytywne OpenSSL**
 
 ```bash
 for SAN in 'DNS:*.dev.home' 'DNS:grafana.dev.home'; do
   NAME=$(printf '%s' "$SAN" | tr -c 'a-zA-Z0-9' '_')
-  printf 'subjectAltName = %s\n' "$SAN" > "good-$NAME.ext"
+  { cat leaf-base.ext; printf 'subjectAltName = %s\n' "$SAN"; } > "good-$NAME.ext"
   openssl x509 -req -in test.csr -CA intermediate.crt -CAkey intermediate.key -set_serial 0x$(openssl rand -hex 8) -days 1 -extfile "good-$NAME.ext" -out "good-$NAME.crt"
   echo "== $SAN"; openssl verify -CAfile jabbas-ca.crt -untrusted intermediate.crt "good-$NAME.crt"
 done
@@ -724,7 +840,11 @@ done
 
 Oczekiwane: oba `OK`.
 
-- [ ] **Krok 10: Weryfikator Go `crypto/x509` (apiserver, Grafana, Headlamp) (I2)**
+- [ ] **Krok 10: Weryfikator Go `crypto/x509` (apiserver, Grafana, Headlamp) — WYMAGANY**
+
+Wynik Go jest obowiązkowy przed Krokiem 13: to weryfikator apiservera, Grafany i
+Headlampa. Jest Go na Macu → wariant A. Nie ma → **wariant B (serwer) jest
+obowiązkowy**, nie można go pominąć.
 
 Zapisz `verify.go` w `WORKDIR`:
 
@@ -773,23 +893,44 @@ func main() {
 }
 ```
 
+**Wariant A — Go na Macu** (w `WORKDIR`):
+
 ```bash
 for f in bad-*.crt; do echo "== $f"; go run verify.go jabbas-ca.crt intermediate.crt "$f" test.dev.home; done
 go run verify.go jabbas-ca.crt intermediate.crt good-DNS___dev_home.crt grafana.dev.home
 go run verify.go jabbas-ca.crt intermediate.crt good-DNS_grafana_dev_home.crt grafana.dev.home
 ```
 
-Oczekiwane: każdy `bad-*` → `FAIL: x509: … not authorized to sign for this name`
-(albo inny komunikat o naruszeniu ograniczeń); oba `good-*` → `OK`. Go weryfikuje
-ograniczenia na **wszystkich** SAN-ach liścia, więc dozwolone `test.dev.home` nie
-maskuje naruszenia.
+**Wariant B — Go na serwerze** (obowiązkowy, gdy `command -v go` w Kroku 0 nic nie
+zwrócił). Na Macu — **wyłącznie certyfikaty i program**, żadnych kluczy:
 
-Bez Go na Macu: skopiuj **wyłącznie certyfikaty** (`jabbas-ca.crt`, `intermediate.crt`,
-`bad-*.crt`, `good-*.crt` — publiczne, bez kluczy) i `verify.go` do
-`/…/workspace/inbox/cert-manager-ceremony/` i poproś Jarvisa o uruchomienie na
-serwerze (instalacja `go` przez `sudo jarvis-pacman install go`, jeśli trzeba).
+```bash
+mkdir -p "$INBOX/cert-manager-ceremony"
+cp jabbas-ca.crt intermediate.crt bad-*.crt good-*.crt verify.go "$INBOX/cert-manager-ceremony/"
+ls "$INBOX/cert-manager-ceremony" | grep -c -E '\.key$'
+```
 
-- [ ] **Krok 11: macOS Security framework (Safari, curl na macOS) (I2)**
+Oczekiwane: `0` plików `.key`. Napisz Jarvisowi „uruchom weryfikator Go" i czekaj
+w tym samym terminalu (testowe liście są ważne dobę). Jarvis, Host: serwer:
+
+```bash
+sudo jarvis-pacman install go
+mkdir -p $TMPDIR/opencode/cert-manager/go-verify
+cp /var/lib/jarvis/workspace/inbox/cert-manager-ceremony/* $TMPDIR/opencode/cert-manager/go-verify/
+```
+
+i w katalogu roboczym `$TMPDIR/opencode/cert-manager/go-verify` te same trzy polecenia
+co w wariancie A. Wynik (pełne wyjście) Jarvis zapisuje narzędziem zapisu do
+`/var/lib/jarvis/workspace/inbox/cert-manager-ceremony-go.txt`; Grzegorz czyta go
+na Macu: `cat "$INBOX/cert-manager-ceremony-go.txt"`.
+
+Oczekiwane (oba warianty): każdy z pięciu `bad-*` → `FAIL: x509: …` z komunikatem
+o naruszeniu ograniczeń (np. `not authorized to sign for this name` / `excluded`);
+oba `good-*` → `OK`. Go weryfikuje ograniczenia na **wszystkich** SAN-ach liścia, więc
+dozwolone `test.dev.home` nie maskuje naruszenia. **Brak wyniku Go (żaden wariant nie
+dał siedmiu wierszy) = STOP** — nie przechodź do Kroku 13.
+
+- [ ] **Krok 11: macOS Security framework (Safari, curl na macOS) — WYMAGANY**
 
 ```bash
 for f in jabbas-ca.crt intermediate.crt bad-*.crt good-*.crt; do openssl x509 -in "$f" -outform der -out "${f%.crt}.der"; done
@@ -802,19 +943,39 @@ pośrednie; `-r` kotwica; `-p ssl -s` nazwa hosta; `-L -n` bez sieci i pęku klu
 Oczekiwane: `bad-*` → błąd weryfikacji; `good-*` → `…certificate verification
 successful.` Uwaga: certyfikaty z `-days 1` są ważne tylko dobę.
 
-- [ ] **Krok 12: Zapis wyników ceremonii**
+- [ ] **Krok 12: Bramka weryfikatorów i zapis wyników ceremonii**
 
-Zapisz do `inbox/cert-manager-ceremony.txt` (współdzielony workspace — **tylko dane
-publiczne**):
+**Bramka przed Krokiem 13** — wszystkie trzy weryfikatory z ceremonii muszą mieć
+wynik i każdy musi: odrzucić pięć wektorów negatywnych, przyjąć dwa pozytywne.
 
-- odcisk SHA-256 roota (Krok 3) i pośredniego
-  (`openssl x509 -in intermediate.crt -noout -fingerprint -sha256`),
-- `notAfter` pośredniego w ISO (`openssl x509 -in intermediate.crt -noout -enddate -dateopt iso_8601`),
-- wersję OpenSSL, Go i macOS oraz wynik Kroków 8–11 dla każdego weryfikatora
-  (OpenSSL / Go / Apple: negatywne odrzucone, pozytywne przyjęte). Weryfikator
-  niesprawdzony (np. brak Go) — wpisz wprost „niesprawdzony".
+| Weryfikator | Krok | Wynik wymagany |
+|---|---|---|
+| OpenSSL 3 | 8–9 | tak |
+| Go `crypto/x509` (Mac albo serwer) | 10 | tak — brak = STOP |
+| Apple Security framework | 11 | tak |
+| Chrome, Firefox | — | poza ceremonią; jedyne, które mogą być „niesprawdzone" |
 
-**Którykolwiek weryfikator przyjął wektor negatywny → STOP, powrót do D3.**
+**Brak wyniku któregokolwiek z trzech albo przyjęty wektor negatywny → STOP, nie
+seal'uj, powrót do D3.**
+
+Zapisz wyniki do `$INBOX/cert-manager-ceremony.txt` — pełna ścieżka na udziale
+(ten sam katalog co w Kroku 14, **nie** w `WORKDIR`, który Krok 15 kasuje);
+współdzielony workspace, więc **tylko dane publiczne**:
+
+```bash
+{ echo "root: $(openssl x509 -in jabbas-ca.crt -noout -fingerprint -sha256)"
+  echo "intermediate: $(openssl x509 -in intermediate.crt -noout -fingerprint -sha256)"
+  echo "intermediate_not_after: $(openssl x509 -in intermediate.crt -noout -enddate -dateopt iso_8601 | cut -d= -f2)"
+  echo "openssl: $(openssl version)"
+  echo "go: $(command -v go >/dev/null && go version || echo 'na serwerze, patrz cert-manager-ceremony-go.txt')"
+  echo "macos: $(sw_vers -productVersion)"; } > "$INBOX/cert-manager-ceremony.txt"
+cat "$INBOX/cert-manager-ceremony.txt"
+```
+
+Potem dopisz edytorem do tego pliku wynik dla każdego weryfikatora z tabeli
+(np. `OpenSSL: 5/5 odrzucone, 2/2 przyjęte`). `intermediate_not_after` jest już bez
+prefiksu `notAfter=` (`cut -d= -f2`) — w formacie `2033-11-24 00:00:00Z`, gotowym do
+`date -d` w Zadaniu 3 Krok 3.
 
 - [ ] **Krok 13: Secret i SealedSecret**
 
@@ -847,23 +1008,32 @@ Oczekiwane: `0` (żadnego PEM w jawnej postaci) i `1`.
 - [ ] **Krok 14: Przekazanie do Jarvisa**
 
 ```bash
-cp jabbas-dev-home-ca.yaml /Volumes/<udział-workspace>/inbox/jabbas-dev-home-ca.yaml
+cp jabbas-dev-home-ca.yaml "$INBOX/jabbas-dev-home-ca.yaml"
+ls "$INBOX"
 ```
 
-(Ścieżka udziału NFS workspace na Macu.) Do `inbox/` trafia **tylko zaszyfrowany
-SealedSecret** i plik z Kroku 12. Napisz Jarvisowi, że ceremonia zakończona.
+Do `inbox/` trafiają **tylko** zaszyfrowany SealedSecret, plik z Kroku 12 i
+(wariant B Kroku 10) certyfikaty testowe z `verify.go` — żadnego klucza. Napisz
+Jarvisowi, że ceremonia zakończona.
 
 - [ ] **Krok 15: Sprzątanie**
 
 ```bash
 cd ~ && rm -rf "$WORKDIR"
 pbcopy < /dev/null
-grep -c -E 'BEGIN|PRIVATE KEY' ~/.zsh_history
+fc -W
+grep -s -r -c -E "$(printf 'PRIVATE%sKEY|BEGIN%sPRIVATE' ' ' ' ')" ~/.zsh_history ~/.bash_history ~/.zsh_sessions
 ls ~/Downloads | grep -i -E 'jabbas|\.key$|\.pem$'
 ```
 
-Oczekiwane: `grep` w historii → `0` (polecenia zawierały tylko ścieżki); w
-`~/Downloads` nic. Jeśli eksport jednak trafił do `~/Downloads`: usuń go, a jeśli
+`fc -W` zapisuje bieżącą historię zsh do pliku (w bashu zamiast tego `history -w`).
+Wzorzec jest składany przez `printf`, więc samo polecenie `grep` (które też trafia do
+historii) nie zawiera go dosłownie i nie liczy siebie. Sprawdzane są historia zsh
+(`~/.zsh_history` i historie sesji Terminala w `~/.zsh_sessions/`) oraz basha; `-s`
+pomija nieistniejące pliki.
+
+Oczekiwane: przy każdym pliku `:0` (polecenia zawierały tylko ścieżki); w
+`~/Downloads` nic. Wynik inny niż `0` → usuń te wpisy z pliku historii edytorem. Jeśli eksport jednak trafił do `~/Downloads`: usuń go, a jeśli
 w tym czasie zrobiła się kopia Time Machine — w przeglądarce Time Machine na tym
 pliku „Usuń wszystkie kopie zapasowe…". Kopia zapasowa klucza pośredniego nie jest
 potrzebna (design D3).
@@ -903,17 +1073,27 @@ spec:
     secretName: jabbas-dev-home-ca
 ```
 
-- [ ] **Krok 3: Reguła rotacji CA (I3)**
+- [ ] **Krok 3: Reguła rotacji CA**
 
-Epoka = `notAfter` pośredniego (z `inbox/cert-manager-ceremony.txt`) − 115 dni:
+Epoka = `notAfter` pośredniego − 115 dni. Wartość bierzemy z wiersza
+`intermediate_not_after:` w `/var/lib/jarvis/workspace/inbox/cert-manager-ceremony.txt`
+— bez prefiksu (ani `intermediate_not_after: `, ani `notAfter=`):
 
 ```bash
-echo $(( $(date -u -d '<notAfter ISO z ceremonii>' +%s) - 115 * 86400 ))
+grep '^intermediate_not_after:' /var/lib/jarvis/workspace/inbox/cert-manager-ceremony.txt | cut -d' ' -f2-
+```
+
+Oczekiwane: sama data, np. `2033-11-24 00:00:00Z`. Jeśli jednak zaczyna się od
+`notAfter=`, odetnij to (`cut -d= -f2`). Potem:
+
+```bash
+echo $(( $(date -u -d '<data z poprzedniego polecenia>' +%s) - 115 * 86400 ))
 date -u -d @<wynik>
 ```
 
-Wektor kontrolny: dla `notAfter` = `2033-11-24 00:00:00Z` wynik to `2006467200`,
-a `date -u -d @2006467200` → `Mon Aug  1 00:00:00 UTC 2033`.
+Wektor kontrolny (sprawdzony 2026-12-25, GNU date): `date -u -d '2033-11-24 00:00:00Z' +%s`
+→ `2016403200`; minus `115 * 86400` = `9936000` daje `2006467200`, a
+`date -u -d @2006467200` → `Mon Aug  1 00:00:00 UTC 2033`.
 
 `flux/infrastructure/cert-manager/config/ca-rotation-rule.yaml` (wstaw wyliczoną
 epokę w `expr` i datę w komentarzu):
@@ -994,7 +1174,7 @@ spec:
 
 ```bash
 yamllint .
-grep -rnE '<[A-Z_]+>|<notAfter|<wynik>' flux
+grep -rnE '<[A-Za-z_ …-]+>' flux/infrastructure/cert-manager flux/cluster/infrastructure.yaml
 kustomize build flux/infrastructure/cert-manager/config
 uvx flux-local test --enable-helm --path flux/cluster --sources flux-system
 ```
@@ -1012,10 +1192,11 @@ Pośrednie CA jabbas-dev-home-ca (SealedSecret), ClusterIssuer, alert rotacji CA
 Etap 1b z docs/plans/2026-12-25-cert-manager-implementation.md. Traefik bez zmian.
 
 ## Ceremonia (Zadanie 2, wykonał Grzegorz)
-- SHA-256 jabbas-ca: <z inbox/cert-manager-ceremony.txt>
+- SHA-256 jabbas-ca: <z /var/lib/jarvis/workspace/inbox/cert-manager-ceremony.txt>
 - SHA-256 jabbas-dev-home-ca: <…>
 - notAfter pośredniego: <…>; epoka alertu rotacji: <…> (<data UTC>)
-- Ograniczenia nazw: OpenSSL <wynik>, Go <wynik>, Apple <wynik>
+- Ograniczenia nazw: OpenSSL <wynik>, Go <wynik, Mac albo serwer>, Apple <wynik>
+- vmalert: grupy cert-manager i jabbas-ca-rotation załadowane (Zadanie 3 Krok 8)
 
 ## Rollback
 Revert tego PR: ClusterIssuer i SealedSecret przycięte; nic jeszcze nie korzysta.
@@ -1056,8 +1237,19 @@ kubectl get --raw '/api/v1/namespaces/victoria-metrics/services/vmselect-ingress
 
 (Użyj epoki z Kroku 3.) Oczekiwane: pierwsze `"result":[]`, drugie — jeden wynik.
 
-**Kryterium sukcesu Etapu 1b:** ClusterIssuer Ready, reguła rotacji załadowana
-i dziś cicha; Traefik nadal bez zmian.
+Reguła **załadowana przez vmalert** (design D7):
+
+```bash
+kubectl get --raw '/api/v1/namespaces/victoria-metrics/services/vmalert-vm:8080/proxy/api/v1/rules' --context admin@k8s | jq -r '.data.groups[] | select(.name == "jabbas-ca-rotation" or .name == "cert-manager") | .name as $group | .rules[] | "\($group) \(.name) \(.health) \(.state) \(.lastError)"'
+```
+
+Oczekiwane: cztery wiersze z `health` `ok` i pustym `lastError` — trzy z grupy
+`cert-manager` (z PR 1) i `jabbas-ca-rotation JabbasCaRotationDue ok inactive`
+(`inactive` = dziś cicha). Brak grupy `jabbas-ca-rotation` → stop, diagnoza jak w
+Zadaniu 1 Krok 9; PR 3 nie startuje.
+
+**Kryterium sukcesu Etapu 1b:** ClusterIssuer Ready, reguła rotacji załadowana przez
+vmalert (`health ok`) i dziś cicha (`inactive`); Traefik nadal bez zmian.
 
 **Rollback 1b:** [ZGODA] revert PR 2. Flux przytnie ClusterIssuer, regułę
 i SealedSecret (Secret usunie garbage collector). Nic jeszcze nie korzysta z issuera.
@@ -1139,11 +1331,13 @@ openssl verify -CAfile $TMPDIR/opencode/cert-manager/jabbas-ca.crt -untrusted $T
 
 Oczekiwane: `2` certyfikaty w `tls.crt` (liść + pośredni; root jest w `ca.crt` —
 `3` też poprawne); liść `issuer=… CN=jabbas-dev-home-ca`; `openssl verify` → `OK`;
-**zbiór SAN z `-text` jest nadzbiorem zbioru SAN starego certyfikatu (Zadanie 0
-Krok 2)**. Podzbiór niespełniony → popraw `dnsNames`, nie przełączaj.
+**warunek stary ⊆ nowy:** każda nazwa SAN starego certyfikatu (Zadanie 0 Krok 2) jest
+pokryta przez SAN nowego z `-text` — wprost albo przez `*.dev.home` (jeden poziom).
+Choć jedna nazwa starego niepokryta → popraw `dnsNames`, nie przełączaj.
 
 **Kryterium sukcesu Etapu 2a:** łańcuch weryfikuje się względem tego samego
-`jabbas-ca`, którym dziś ufają konsumenci; SAN pokrywa stary zbiór; metryki
+`jabbas-ca`, którym dziś ufają konsumenci; SAN starego ⊆ SAN nowego (z pokryciem
+przez wildcard); metryki
 `certmanager_certificate_*` widoczne (zapytanie jak w Zadaniu 1 Krok 9 z
 `query=certmanager_certificate_ready_status`).
 
@@ -1216,27 +1410,52 @@ Robić natychmiast przy jakimkolwiek `x509` / `unknown authority` / `name constr
 
 ## Zadanie 6: wymuszone odnowienie — bramka przed PR 5 — Host: Mac [ZGODA]
 
-Wymaga `cmctl` (`brew install cmctl`); to mutacja klastra.
+Wymaga `cmctl` — preferowana instalacja `brew install cmctl`; to mutacja klastra.
+
+Przed odnowieniem (Host: serwer) zapisz numer seryjny serwowanego certyfikatu z
+`after.txt` (Zadanie 5 Krok 3):
 
 ```bash
-cmctl renew dev-home-wildcard --namespace traefik-system --context admin@k8s
+openssl x509 -in $TMPDIR/opencode/cert-manager/after.txt -noout -serial -startdate
 ```
 
-Potem (Host: serwer) `openssl s_client` jak w Zadaniu 5 Krok 3 i:
+Odnowienie i czekanie na nową rewizję (Host: Mac, jeden terminal):
+
+```bash
+BEFORE=$(kubectl get certificate dev-home-wildcard --namespace traefik-system --output 'jsonpath={.status.revision}' --context admin@k8s); echo "revision przed: $BEFORE"
+cmctl renew dev-home-wildcard --namespace traefik-system --context admin@k8s
+for i in $(seq 1 30); do AFTER=$(kubectl get certificate dev-home-wildcard --namespace traefik-system --output 'jsonpath={.status.revision}' --context admin@k8s); [ "$AFTER" -gt "$BEFORE" ] && break; sleep 10; done; echo "revision po: $AFTER"
+kubectl wait certificate/dev-home-wildcard --namespace traefik-system --for=condition=Ready --timeout=5m --context admin@k8s
+```
+
+Oczekiwane: `revision po` = `revision przed` + 1 (najwyżej po 5 minutach), potem
+`condition met`. Rewizja bez zmian po 5 minutach → stop, `kubectl describe
+certificate dev-home-wildcard --namespace traefik-system --context admin@k8s`.
+
+Potem (Host: serwer) `openssl s_client` jak w Zadaniu 5 Krok 3 (nadpisuje
+`after.txt`) i:
 
 ```bash
 openssl x509 -in $TMPDIR/opencode/cert-manager/after.txt -noout -serial -startdate
 kubectl get pods --namespace traefik-system --context admin@k8s
 ```
 
-Oczekiwane: nowy numer seryjny i nowe `notBefore`, restarty podów Traefika bez zmian.
-Bez `cmctl`: czekać do `Renewal Time` z Zadania 4 Krok 3 (60 dni) i sprawdzić to samo.
+Oczekiwane: numer seryjny **inny** niż zapisany przed odnowieniem i nowsze
+`notBefore`; restarty podów Traefika bez zmian (przeładowanie dynamiczne). Stary
+serial → Traefik nie podjął nowego Secretu: odczekaj minutę i powtórz; dalej stary →
+stop, diagnoza.
+
+Bez `cmctl` jedyną alternatywą jest czekanie na `Renewal Time` z Zadania 4 Krok 3
+(ok. 60 dni). **Uwaga:** przez cały ten czas stary SealedSecret musi zostać (bramka
+Zadania 7), a jeśli `notAfter` starego certyfikatu (Zadanie 0 Krok 2) wypada przed
+`Renewal Time`, revert PR 4 przestaje być realnym rollbackiem jeszcze przed
+sprawdzeniem odnowienia — wtedy `cmctl` jest wymagany, nie opcjonalny.
 
 ---
 
 ## Zadanie 7 (PR 5): sprzątanie i dokumentacja — Etap 2c — Host: serwer
 
-- [ ] **Krok 1: Bramka (I4)** — wszystkie trzy muszą być spełnione:
+- [ ] **Krok 1: Bramka sprzątania** — wszystkie trzy muszą być spełnione:
 
   1. `notAfter` starego certyfikatu (Zadanie 0 Krok 2) wpisany do opisu PR 5,
      z wnioskiem: jak długo revert PR 5 jest jeszcze realnym rollbackiem;
