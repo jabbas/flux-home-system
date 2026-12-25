@@ -1,0 +1,23 @@
+---
+# Przypomnienie o rotacji jabbas-ca i posredniego jabbas-dev-home-ca.
+# cert-manager nie eksportuje metryki waznosci CA, a CA Issuer wystawia liscie,
+# ktore przezywaja CA. Epoka = notAfter posredniego - 115 dni (2033-08-01 00:00 UTC
+# dla notAfter 2033-11-24); od notAfter - 90 dni nowe liscie (90 dni) przezylyby
+# posredni. Przy kazdej rotacji CA podbij epoke. Plan rotacji:
+# docs/plans/2026-12-25-cert-manager-design.md (D3, D7).
+apiVersion: monitoring.coreos.com/v1
+kind: PrometheusRule
+metadata:
+  name: jabbas-ca-rotation
+  namespace: cert-manager
+spec:
+  groups:
+    - name: jabbas-ca-rotation
+      rules:
+        - alert: JabbasCaRotationDue
+          expr: vector(time()) > 2006467200
+          labels:
+            severity: critical
+          annotations:
+            summary: "Rotacja jabbas-ca i jabbas-dev-home-ca jest wymagana"
+            description: "Posredni CA wygasa za mniej niz 115 dni. Wystaw nowy root i posredni; do tego czasu skroc duration Certificate ponizej pozostalego zycia CA."

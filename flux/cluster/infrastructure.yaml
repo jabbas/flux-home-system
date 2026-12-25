@@ -475,3 +475,28 @@ spec:
   path: ./flux/infrastructure/cert-manager/release
   dependsOn:
     - name: sources
+
+# Certificate Traefika zyje tutaj, nie w traefik/: inaczej traefik zalezalby od
+# cert-managera, a ten (przez CRD z victoria-metrics) posrednio od traefika -
+# zakleszczenie na swiezym bootstrapie. traefik w dependsOn = namespace
+# traefik-system juz istnieje. PrometheusRule w tym katalogu jest bezpieczny
+# przechodnio: cert-manager-release nie bedzie Ready bez tych CRD.
+---
+apiVersion: kustomize.toolkit.fluxcd.io/v1
+kind: Kustomization
+metadata:
+  name: cert-manager-config
+  namespace: flux-system
+spec:
+  interval: 1m0s
+  timeout: 5m0s
+  wait: true
+  prune: true
+  sourceRef:
+    kind: GitRepository
+    name: flux-system
+  path: ./flux/infrastructure/cert-manager/config
+  dependsOn:
+    - name: cert-manager-release
+    - name: sealed-secrets
+    - name: traefik
