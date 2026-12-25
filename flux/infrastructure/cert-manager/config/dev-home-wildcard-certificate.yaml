@@ -7,6 +7,10 @@
 # wartosc chroni przed zmiana domyslnych. Jedyne miejsce z algorytmem liscia
 # (crypto-agility; design D1 i "Zgodnosc z polityka kryptograficzna").
 # Apeks dev.home: jest w SAN starego certyfikatu (warunek stary <= nowy, D4).
+# usages jawnie: bez nich lisc nie ma Extended Key Usage (serverAuth), bo
+# cert-manager 1.22 nie dodaje go domyslnie (dla ECDSA tylko digital signature).
+# Ceremonia weryfikatorow (Go, Apple) testowala liscie z serverAuth.
+# key encipherment zbedny: ECDSA nie szyfruje kluczem.
 apiVersion: cert-manager.io/v1
 kind: Certificate
 metadata:
@@ -24,6 +28,9 @@ spec:
     - "dev.home"
   duration: 2160h
   renewBefore: 720h
+  usages:
+    - digital signature
+    - server auth
   privateKey:
     algorithm: ECDSA
     size: 384

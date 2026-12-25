@@ -158,6 +158,18 @@ jeden `Certificate`, bez trust-managera, bez ACME, bez ingress-shim.
   i test konsumentów po przełączeniu.
 - Certyfikaty z kluczem ECDSA/Ed25519 nie dostają już `key encipherment` w
   key usage. Bez znaczenia dla TLS z ECDHE — tak wygląda poprawny certyfikat ECDSA.
+- **Domyślne `usages` nie zawierają `server auth`** — ustalone na żywo na liściu z
+  PR 3 (#48), wbrew pierwotnemu założeniu tego dokumentu (dokumentacja upstream
+  nadal podaje domyślne `digital signature`, `key encipherment`, `server auth`;
+  release notes 1.22 pod tym kątem niesprawdzone). Odczyt 2026-12-25 23:22 UTC
+  (00:22 czasu polskiego 2026-12-26):
+  `kubectl get certificaterequest dev-home-wildcard-1 --namespace traefik-system
+  --output 'jsonpath={.spec.usages}' --context admin@k8s` → pusto; liść z
+  `.status.certificate` tego żądania, `openssl x509 -noout -ext
+  keyUsage,extendedKeyUsage` → tylko `X509v3 Key Usage: critical` / `Digital
+  Signature`, a samo `-ext extendedKeyUsage` → `No extensions in certificate`, czyli
+  **brak EKU (Extended Key Usage)**. Dlatego `Certificate` ustawia `usages` jawnie
+  (D4).
 - Webhook waliduje ostrzej (duplikaty `dnsNames`/`ipAddresses`, `renewBefore`,
   `literalSubject`). Nasz `Certificate` ma dwa różne `dnsNames`, `renewBefore` (30 dni)
   mniejsze niż `duration` (90 dni) i nie używa `literalSubject`. Walidacja renderu
@@ -334,6 +346,14 @@ Nowy `Certificate` `dev-home-wildcard` w `traefik-system`, Secret
   dopisujemy do `dnsNames`; nazwa spoza `dev.home` oznacza stop i decyzję (pośredni
   nie podpisze jej skutecznie).
 - `duration: 2160h` (90 dni), `renewBefore: 720h` (30 dni) — jawnie.
+- `usages: [digital signature, server auth]` — jawnie, bo 1.22 domyślnie nie dodaje
+  `server auth` (D1, „Zmiany 1.22"). EKU `serverAuth` to forma, którą weryfikatory
+  przetestowała ceremonia (liście testowe z `extendedKeyUsage = serverAuth`), i
+  forma oczekiwana przez Apple/Safari (polityka `-p ssl`); zachowanie Apple wobec
+  liścia bez EKU nie było sprawdzane. Go i OpenSSL przyjmują liść bez EKU, ale na
+  tym nie polegamy. `key encipherment` pominięty: klucz ECDSA nie szyfruje (TLS
+  używa ECDHE). Pośredni z ceremonii nie ma `extendedKeyUsage`, więc nie ogranicza
+  EKU liścia. Dodane w Etapie 3b (PR #49) po wystawieniu liścia bez EKU w PR 3.
 - `privateKey: {algorithm: ECDSA, size: 384, rotationPolicy: Always}` — uzasadnienie
   krzywej w D1 i w „Zgodność z polityką kryptograficzną"; nowy klucz przy każdym
   odnowieniu. To **jedyne miejsce**, gdzie ustawiony jest algorytm liścia
@@ -431,6 +451,26 @@ istniejącego Alertmanagera z e-mailem):
 - `CertManagerMetricsAbsent` — brak `up{namespace="cert-manager"} == 1` przez 30 min;
   bez tego dwa powyższe milkną razem z cert-managerem (#10).
 
+**Etykiety: reguły `Certificate` grupują po `exported_namespace, name`, nie po
+`namespace`.** Scrape cert-managera ma `honorLabels: false`, więc etykieta
+`namespace` w `certmanager_certificate_*` to namespace scrape'owanego poda
+(`cert-manager`), a eksportowaną przez cert-managera etykietę `namespace`
+(namespace `Certificate`) scraper przy konflikcie przemianowuje na
+`exported_namespace`. Odczyt 2026-12-25 23:23 UTC:
+`kubectl get --raw '/api/v1/namespaces/victoria-metrics/services/vmselect-ingress:8481/proxy/select/0/prometheus/api/v1/query?query=certmanager_certificate_ready_status'
+--context admin@k8s | jq -c '.data.result[].metric | {namespace, exported_namespace, name, condition}'`
+→ trzy serie `{"namespace":"cert-manager","exported_namespace":"traefik-system","name":"dev-home-wildcard",…}`;
+`VMServiceScrape` `cert-manager` bez `honorLabels` (domyślnie `false`), `ServiceMonitor`
+`cert-manager` z `honorLabels: false`. Grupowanie po `namespace` działało, ale
+adnotacje wskazywały `cert-manager/dev-home-wildcard` i błędny `--namespace` —
+poprawione w Etapie 3b (PR #49). Zależność jest zapisana w komentarzu reguły: zmiana
+`honorLabels` albo relabelingu wymaga równoczesnej zmiany reguł, bo bez
+`exported_namespace` grupowanie po cichu scaliłoby serie po `name`, a adnotacje
+pokazałyby pusty namespace. `up{namespace="cert-manager"}` opisuje sam pod, więc
+zostaje przy `namespace`. Alertmanager grupuje po `namespace`, którego te alerty już
+nie niosą — dziś bez skutku (jeden `Certificate`, jeden odbiorca); do rozważenia,
+gdy routing ma rozdzielać po namespace `Certificate`.
+
 **Przypomnienie o rotacji CA** — `PrometheusRule` `jabbas-ca-rotation`
 (katalog config): `JabbasCaRotationDue`, wyrażenie `vector(time()) > <epoka>`, gdzie
 epoka = `notAfter` pośredniego − 115 dni (dla 2033-11-24 00:00 UTC: **2006467200 =
@@ -470,7 +510,8 @@ najpierw diagnoza (status `VMRule`, logi operatora), potem ewentualnie jawne
 `ruleNamespaceSelector: {}` w wartościach `vm-stack` osobnym PR.
 
 Nazwy metryk i etykiet są weryfikowane w VictoriaMetrics: `up` w Zadaniu 1 planu,
-`certmanager_certificate_*` po wystawieniu pierwszego `Certificate` (Zadanie 4).
+`certmanager_certificate_*` po wystawieniu pierwszego `Certificate` (Zadanie 4) —
+tam właśnie wyszło `exported_namespace` (wyżej).
 
 ## Zgodność z polityką kryptograficzną
 
