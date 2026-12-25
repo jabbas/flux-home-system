@@ -514,27 +514,34 @@ spec:
     - name: cert-manager
       rules:
         - alert: CertManagerCertificateNotReady
-          expr: max by (namespace, name) (certmanager_certificate_ready_status{condition="False"}) == 1
+          # Etykieta namespace to namespace poda cert-managera; prawdziwy namespace
+          # Certificate jest w exported_namespace (scrape z honorLabels: false).
+          # Obie reguly Certificate zaleza od honorLabels: false w ServiceMonitor /
+          # VMServiceScrape. Zmiana honorLabels albo relabelingu wymaga
+          # rownoczesnej zmiany tych regul: bez etykiety exported_namespace
+          # "by (exported_namespace, name)" po cichu scali grupy po samym name,
+          # a adnotacje wyrenderuja pusty namespace.
+          expr: max by (exported_namespace, name) (certmanager_certificate_ready_status{condition="False"}) == 1
           for: 15m
           labels:
             severity: warning
           annotations:
-            summary: "Certificate {{ $labels.namespace }}/{{ $labels.name }} nie jest Ready od 15 minut"
-            description: "kubectl describe certificate {{ $labels.name }} --namespace {{ $labels.namespace }} --context admin@k8s"
+            summary: "Certificate {{ $labels.exported_namespace }}/{{ $labels.name }} nie jest Ready od 15 minut"
+            description: "kubectl describe certificate {{ $labels.name }} --namespace {{ $labels.exported_namespace }} --context admin@k8s"
         - alert: CertManagerCertificateExpiringSoon
           # renewBefore to 30 dni, wiec ponizej 14 dni odnowienie zawodzi od ponad
           # 2 tygodni. "> 0": metryka ma wartosc 0, gdy certyfikat nie ma jeszcze
           # notAfter - bez filtra bylby falszywy alarm.
           expr: |
             (
-              min by (namespace, name) (certmanager_certificate_expiration_timestamp_seconds > 0)
+              min by (exported_namespace, name) (certmanager_certificate_expiration_timestamp_seconds > 0)
               - time()
             ) < 14 * 24 * 3600
           for: 1h
           labels:
             severity: critical
           annotations:
-            summary: "Certificate {{ $labels.namespace }}/{{ $labels.name }} wygasa za mniej niz 14 dni"
+            summary: "Certificate {{ $labels.exported_namespace }}/{{ $labels.name }} wygasa za mniej niz 14 dni"
             description: "Odnowienie nie dziala. Sprawdz CertificateRequest i logi deployment/cert-manager."
         - alert: CertManagerMetricsAbsent
           # Bez metryk dwa powyzsze alerty milkna razem z cert-managerem.
@@ -738,6 +745,11 @@ kubectl get --raw '/api/v1/namespaces/victoria-metrics/services/vmselect-ingress
 Oczekiwane (po kilku minutach scrapowania): `"status":"success"` i wynik z wartością
 `"1"`. Pusty wynik → diagnozuj `VMServiceScrape` przed przejściem dalej. Metryki
 `certmanager_certificate_*` pojawią się dopiero po pierwszym `Certificate` (Zadanie 4).
+W nich etykieta `namespace` to zawsze `cert-manager` (namespace scrape'owanego poda),
+a namespace `Certificate` jest w `exported_namespace` (scrape z `honorLabels: false`,
+design D7) — zapytania i reguły o konkretny `Certificate` filtrują i grupują po
+`exported_namespace`. `up{namespace="cert-manager"}` dotyczy samego poda, więc
+zostaje przy `namespace`.
 
 **Kryterium sukcesu Etapu 1a:** wszystko powyżej zgodne — w tym grupa
 `cert-manager` załadowana przez vmalert z trzema regułami `health ok` — i żadnych
@@ -1379,6 +1391,10 @@ Gałąź: `jarvis/cert-manager-traefik-certificate` od `origin/main`.
 # wartosc chroni przed zmiana domyslnych. Jedyne miejsce z algorytmem liscia
 # (crypto-agility; design D1 i "Zgodnosc z polityka kryptograficzna").
 # Apeks dev.home: jest w SAN starego certyfikatu (warunek stary <= nowy, D4).
+# usages jawnie: bez nich lisc nie ma Extended Key Usage (serverAuth), bo
+# cert-manager 1.22 nie dodaje go domyslnie (dla ECDSA tylko digital signature).
+# Ceremonia weryfikatorow (Go, Apple) testowala liscie z serverAuth.
+# key encipherment zbedny: ECDSA nie szyfruje kluczem.
 apiVersion: cert-manager.io/v1
 kind: Certificate
 metadata:
@@ -1396,11 +1412,23 @@ spec:
     - "dev.home"
   duration: 2160h
   renewBefore: 720h
+  usages:
+    - digital signature
+    - server auth
   privateKey:
     algorithm: ECDSA
     size: 384
     rotationPolicy: Always
 ```
+
+**Historia wykonania:** PR 3 (#48) wystawił liść **bez** `usages`, czyli bez EKU
+`serverAuth` (Krok 4 niżej, ustalenie z 2026-12-25). `usages` dodał osobny PR #49
+(**Etap 3b**, `jarvis/cert-manager-usages-and-alert-labels`), scalany **między PR 3
+(#48) a PR 4** — razem z poprawką etykiet alertów (Zadanie 1 Krok 4). Zmiana `spec`
+`Certificate` sama wymusza ponowne wystawienie (rewizja 2), bez `cmctl renew`;
+przy `rotationPolicy: Always` z **nowym kluczem** P-384. Po merge'u #49 powtórz
+Kroki 3–4 i sprawdź, że `Revision` wzrosła, a liść ma EKU. Traefik nie jest
+dotknięty (dalej serwuje `dev-home-default-certificate`).
 
 W `flux/infrastructure/cert-manager/config/kustomization.yaml` dopisz:
 
@@ -1424,6 +1452,20 @@ Oczekiwane: Certificate `READY True`; `Not After` ≈ dziś + 90 dni; `Renewal T
 webhook (ostrzejsza walidacja 1.22) widać jako czerwoną Kustomization
 `cert-manager-config` — wtedy popraw spec, Traefik nie jest dotknięty.
 
+`usages` żądania (odczyt bez Secretu; numer `CertificateRequest` = rewizja):
+
+```bash
+kubectl get certificaterequest --namespace traefik-system --output 'jsonpath={range .items[*]}{.metadata.name} {.spec.usages}{"\n"}{end}' --context admin@k8s
+```
+
+Oczekiwane: przy najnowszym żądaniu `["digital signature","server auth"]`. Puste =
+`Certificate` bez `usages` (stan po #48: `dev-home-wildcard-1` puste) → bez Etapu 3b
+nie przełączaj.
+
+Metryki `certmanager_certificate_*` dla tego `Certificate` mają `namespace="cert-manager"`
+i `exported_namespace="traefik-system"` (Zadanie 1 Krok 9) — filtruj po
+`exported_namespace`.
+
 - [ ] **Krok 4: Łańcuch i SAN offline [ZGODA — odczyt wartości Secretu]**
 
 ```bash
@@ -1432,6 +1474,7 @@ openssl base64 -d -A -in $TMPDIR/opencode/cert-manager/new-chain.b64 -out $TMPDI
 grep -c 'BEGIN CERTIFICATE' $TMPDIR/opencode/cert-manager/new-chain.pem
 openssl x509 -in $TMPDIR/opencode/cert-manager/new-chain.pem -out $TMPDIR/opencode/cert-manager/leaf.pem
 openssl x509 -in $TMPDIR/opencode/cert-manager/leaf.pem -noout -subject -issuer -dates -text
+openssl x509 -in $TMPDIR/opencode/cert-manager/leaf.pem -noout -ext keyUsage,extendedKeyUsage
 yq -r '.data["ca.crt"]' flux/infrastructure/shared-secrets/jabbas-ca.yaml >$TMPDIR/opencode/cert-manager/jabbas-ca.b64
 openssl base64 -d -A -in $TMPDIR/opencode/cert-manager/jabbas-ca.b64 -out $TMPDIR/opencode/cert-manager/jabbas-ca.crt
 openssl verify -CAfile $TMPDIR/opencode/cert-manager/jabbas-ca.crt -untrusted $TMPDIR/opencode/cert-manager/new-chain.pem $TMPDIR/opencode/cert-manager/leaf.pem
@@ -1441,16 +1484,21 @@ Oczekiwane: `2` certyfikaty w `tls.crt` (liść + pośredni; root jest w `ca.crt
 `3` też poprawne); liść `issuer=… CN=jabbas-dev-home-ca`; w `-text` `Public Key
 Algorithm: id-ecPublicKey`, `Public-Key: (384 bit…` (OpenSSL 4.1.1 dopisuje
 `field, 192 bit security level`), `ASN1 OID: secp384r1`; SAN
-`DNS:*.dev.home, DNS:dev.home`; `openssl verify` → `OK`;
+`DNS:*.dev.home, DNS:dev.home`; `-ext keyUsage,extendedKeyUsage` →
+`X509v3 Key Usage: critical` / `Digital Signature` **oraz** `X509v3 Extended Key
+Usage:` / `TLS Web Server Authentication`. Brak wiersza Extended Key Usage → liść
+bez `serverAuth` (stan po #48) → nie przełączaj, najpierw Etap 3b. `openssl verify`
+→ `OK` (sam `OK` nie wystarcza: OpenSSL przyjmuje też liść bez EKU);
 **warunek stary ⊆ nowy:** każda nazwa SAN starego certyfikatu (Zadanie 0 Krok 2) jest
 pokryta przez SAN nowego z `-text` — wprost albo przez `*.dev.home` (jeden poziom).
 Choć jedna nazwa starego niepokryta → popraw `dnsNames`, nie przełączaj.
 
 **Kryterium sukcesu Etapu 2a:** łańcuch weryfikuje się względem tego samego
 `jabbas-ca`, którym dziś ufają konsumenci; SAN starego ⊆ SAN nowego (z pokryciem
-przez wildcard); metryki
+przez wildcard); liść z `Key Usage: Digital Signature` i `Extended Key Usage: TLS
+Web Server Authentication`; metryki
 `certmanager_certificate_*` widoczne (zapytanie jak w Zadaniu 1 Krok 9 z
-`query=certmanager_certificate_ready_status`).
+`query=certmanager_certificate_ready_status`; wynik z `exported_namespace="traefik-system"`).
 
 **Rollback 2a:** [ZGODA] revert PR 3. Certificate znika, Secret
 `dev-home-wildcard-tls` zostaje osierocony (`enableCertificateOwnerRef: false`) —
@@ -1501,12 +1549,16 @@ openssl s_client -connect 10.1.200.1:443 -servername authentik.dev.home -CAfile 
 grep -E 'depth=|Verify return code' $TMPDIR/opencode/cert-manager/after.txt
 openssl x509 -in $TMPDIR/opencode/cert-manager/after.txt -noout -issuer -dates
 grep -E 'a:PKEY|Peer signature type|Negotiated TLS1.3 group' $TMPDIR/opencode/cert-manager/after.txt
+openssl x509 -in $TMPDIR/opencode/cert-manager/after.txt -noout -ext keyUsage,extendedKeyUsage
 ```
 
 Oczekiwane: `depth=2 … CN = jabbas-ca`, `depth=1 … CN = jabbas-dev-home-ca`,
 `depth=0 CN = *.dev.home`, `Verify return code: 0 (ok)`; `notAfter` jak w Zadaniu 4
 Krok 3; liść i pośredni `a:PKEY: EC, (secp384r1)`, `Peer signature type:
-ecdsa_secp384r1_sha384` — OpenSSL przyjmuje P-384. Grupę wymiany kluczy zapisz jako
+ecdsa_secp384r1_sha384` — OpenSSL przyjmuje P-384; serwowany liść ma `Digital
+Signature` i `Extended Key Usage: TLS Web Server Authentication` (ten sam liść co w
+Zadaniu 4 Krok 4 po Etapie 3b; brak EKU → Traefik serwuje liść sprzed #49 albo inny
+Secret → rollback 2b i diagnoza). Grupę wymiany kluczy zapisz jako
 fakt (porównanie z Zadaniem 0 Krok 10; nie jest kryterium). Powtórz dla
 `grafana.dev.home`, `tekton.dev.home` i apeksu: `-servername dev.home` (sprawdza tylko
 łańcuch i SAN; apeks nie ma Ingressa).
