@@ -1,0 +1,13 @@
+---
+# Niejawna zaleznosc od victoria-metrics: CRD PrometheusRule (ponizej) i
+# ServiceMonitor (z chartu) instaluje prometheus-operator-crds w Kustomization
+# victoria-metrics. Celowo bez dependsOn - nie wiazemy kazdej zmiany
+# cert-managera ze zdrowiem calego lancucha monitoringu. Na swiezym klastrze
+# apply tego zestawu pada na "no matches for kind PrometheusRule", HelmRelease
+# nie powstaje, a Flux ponawia co interval, az CRD sie pojawia.
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+resources:
+  - namespace.yaml
+  - release.yaml
+  - prometheus-rule.yaml

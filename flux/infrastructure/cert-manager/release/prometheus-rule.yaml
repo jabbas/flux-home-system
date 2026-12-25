@@ -1,0 +1,44 @@
+---
+# Nieudane odnowienie nie moze przejsc po cichu. Konwertowane przez operator
+# VictoriaMetrics na VMRule; trafia do istniejacego Alertmanagera.
+apiVersion: monitoring.coreos.com/v1
+kind: PrometheusRule
+metadata:
+  name: cert-manager
+  namespace: cert-manager
+spec:
+  groups:
+    - name: cert-manager
+      rules:
+        - alert: CertManagerCertificateNotReady
+          expr: max by (namespace, name) (certmanager_certificate_ready_status{condition="False"}) == 1
+          for: 15m
+          labels:
+            severity: warning
+          annotations:
+            summary: "Certificate {{ $labels.namespace }}/{{ $labels.name }} nie jest Ready od 15 minut"
+            description: "kubectl describe certificate {{ $labels.name }} --namespace {{ $labels.namespace }} --context admin@k8s"
+        - alert: CertManagerCertificateExpiringSoon
+          # renewBefore to 30 dni, wiec ponizej 14 dni odnowienie zawodzi od ponad
+          # 2 tygodni. "> 0": metryka ma wartosc 0, gdy certyfikat nie ma jeszcze
+          # notAfter - bez filtra bylby falszywy alarm.
+          expr: |
+            (
+              min by (namespace, name) (certmanager_certificate_expiration_timestamp_seconds > 0)
+              - time()
+            ) < 14 * 24 * 3600
+          for: 1h
+          labels:
+            severity: critical
+          annotations:
+            summary: "Certificate {{ $labels.namespace }}/{{ $labels.name }} wygasa za mniej niz 14 dni"
+            description: "Odnowienie nie dziala. Sprawdz CertificateRequest i logi deployment/cert-manager."
+        - alert: CertManagerMetricsAbsent
+          # Bez metryk dwa powyzsze alerty milkna razem z cert-managerem.
+          expr: absent(up{namespace="cert-manager"} == 1)
+          for: 30m
+          labels:
+            severity: warning
+          annotations:
+            summary: "Brak metryk cert-managera od 30 minut"
+            description: "Sprawdz pody w namespace cert-manager i ServiceMonitor/VMServiceScrape."
