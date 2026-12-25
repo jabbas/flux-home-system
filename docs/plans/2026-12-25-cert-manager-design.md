@@ -40,16 +40,25 @@ kluczy (PKI, public key infrastructure) samego Talosa.
   jednopoziomowe; wszystkie dostają certyfikat domyślny Traefika. Publiczne `*.jabbas.eu` idą przez Cloudflare (TLS
   kończy się na krawędzi Cloudflare, tunel `cloudflared` dostarcza HTTP do
   `traefik-external`, który nie ma TLS w ogóle).
-- **Obecny certyfikat Traefika wygasł** (odczyt `openssl s_client` 2026-12-25 przez
-  `10.1.200.1:443`): `CN=dev.home`, SAN `DNS:dev.home, DNS:*.dev.home`, klucz RSA
-  8192, wystawca `jabbas-ca`, `notAfter` **2026-12-24 21:34:21 GMT**. Każdy klient
-  weryfikujący `*.dev.home` (OIDC apiservera, Grafana przez Authentik, Headlamp,
-  przeglądarki) dostaje dziś błąd wygaśnięcia. Skutki dla planu: (1) rollback do
-  starego SealedSecretu **nie istnieje** — revert przełączenia wraca na wygasły
-  certyfikat; (2) SAN zawiera apeks `dev.home`, więc nowy `Certificate` musi mieć
-  `dnsNames: ["*.dev.home", "dev.home"]` (warunek pokrycia SAN, D4); (3) przed
-  wdrożeniem cert-managera potrzebny jest **doraźny ręczny certyfikat** — decyzja i
-  wykonanie Grzegorza, poza tym planem (patrz „Etapy i zgody").
+- **Incydent 2026-12-24 (motywacja):** certyfikat Traefika `*.dev.home` z serialem
+  25 (`0x19`; serial według komunikatu commita odnowienia) wygasł **2026-12-24
+  21:34:21 GMT** bez żadnego alertu (`notAfter` z odczytu `openssl s_client` na
+  `10.1.200.1:443` 2026-12-25 ok. 21:54 UTC). Przez ok. dobę
+  każdy klient weryfikujący `*.dev.home` (OIDC apiservera, Grafana przez Authentik,
+  Headlamp, przeglądarki) dostawał błąd wygaśnięcia. Dokładnie to wykluczają W2 i W3.
+- **Ręczne odnowienie 2026-12-25 ok. 21:59 UTC:** Grzegorz podmienił `tls.crt` w
+  SealedSecrecie `dev-home-default-certificate` na certyfikat wystawiony przez
+  OPNsense (commit `fix(traefik): renew dev.home default certificate`); `tls.key`
+  bez zmian. **Obecny certyfikat** (odczyt `openssl s_client` 2026-12-25 ok. 22:00
+  UTC na `10.1.200.0:443` i `10.1.200.1:443` — obie instancje serwują ten sam):
+  `CN=dev.home`, SAN `DNS:dev.home, DNS:*.dev.home`, serial 33 (`openssl` wypisuje
+  szesnastkowo `serial=21`), RSA 8192, podpis `sha256WithRSAEncryption`, wystawca
+  `jabbas-ca`, „OPNsense Generated Server Certificate", `notBefore` 2026-02-01,
+  `notAfter` **2027-03-05 20:58:58 GMT**. Skutki dla planu: (1) **2027-03-05 to
+  twardy termin projektu** — przełączenie i okno rollbacku muszą się zmieścić przed
+  nim (D4); (2) SAN zawiera apeks `dev.home`, więc nowy `Certificate` ma
+  `dnsNames: ["*.dev.home", "dev.home"]` (warunek pokrycia SAN, D4); (3) klucz liścia
+  nie został wymieniony przy odnowieniu (ryzyka).
 - `jabbas-ca`: klucz RSA 4096, podpis SHA-512, `CN=jabbas-ca, O=Jabbas, L=Cracow,
   ST=Malopolska, C=PL`, ważny 2023-11-26 → **2033-11-25 20:12:17 GMT**.
 - **Klucz prywatny `jabbas-ca` jest w OPNsense** (System → Trust → Authorities) —
@@ -79,7 +88,8 @@ kluczy (PKI, public key infrastructure) samego Talosa.
 ## Inwentaryzacja ręcznie zarządzanego materiału TLS/CA
 
 Przeszukane: `flux-home-system` (całe), `flux-homeapps` (lokalny klon),
-`opencode-jarvis`. Obecny certyfikat Traefika odczytany 2026-12-25 (wygasły, wyżej).
+`opencode-jarvis`. Obecny certyfikat Traefika odczytany 2026-12-25 (przed i po ręcznym odnowieniu,
+wyżej).
 Pozostały stan żywego klastra (sekrety `kubernetes.io/tls` spoza Git, certyfikaty
 webhooków) **nie jest zweryfikowany** — potwierdza go Zadanie 0 planu.
 
@@ -106,7 +116,8 @@ kolejnych konsumentów (Garage) i zasada „nowy certyfikat = `Certificate` w re
 
 **Wariant 0 — zostawić ręczny SealedSecret.** Zero nowych komponentów. Koszt: ręczna
 ceremonia przy każdym wygaśnięciu, żadnego alertu przed wygaśnięciem — co właśnie
-się zmaterializowało: certyfikat wygasł 2026-12-24 bez żadnego sygnału. Każdy
+się zdarzyło: certyfikat wygasł 2026-12-24 bez żadnego sygnału, a odnowiony ręcznie
+wygasa 2027-03-05 i też nic o tym nie zaalarmuje. Każdy
 przyszły konsument (Garage) i tak wymusi cert-managera.
 
 **Rozstrzygnięcie:** budujemy, bo właściciel postawił W1–W3 jako cel, a Garage
@@ -328,14 +339,22 @@ Nowy `Certificate` `dev-home-wildcard` w `traefik-system`, Secret
   odnowieniu. To **jedyne miejsce**, gdzie ustawiony jest algorytm liścia
   (crypto-agility: zmiana algorytmu = edycja jednego pliku i odnowienie).
 
-**Stan na 2026-12-25: obecny certyfikat już wygasł** (Kontekst). Model „obok →
-przełączenie → sprzątanie" zostaje, ale rollback do `dev-home-default-certificate`
-działa tylko wtedy, gdy ten Secret zawiera ważny certyfikat. Dlatego przed PR 4
-(przełączeniem) wymagamy jednego z dwóch: albo Grzegorz doraźnie wystawił ręcznie
-nowy liść do `dev-home-default-certificate` (dawną drogą, już z kluczem P-384 zgodnie
-z polityką), albo świadomie przyjmuje przełączenie **bez** rollbacku do starego
-certyfikatu (rollback = ścieżka awaryjna niżej). Doraźny certyfikat to działanie
-poza tym planem, nie nowy mechanizm — znika w kroku 3 razem z SealedSecretem.
+**Termin: obecny certyfikat jest ważny do 2027-03-05 20:58:58 GMT** (Kontekst).
+Rollback do `dev-home-default-certificate` działa tylko do tej daty, więc migracja
+ma bufor:
+
+- **cel: PR 4 (przełączenie) scalony najpóźniej 2027-02-15** — zostaje ok. 18 dni,
+  w których revert jest realnym rollbackiem;
+- PR 5 (sprzątanie) dopiero po bramce sprzątania (niżej); jeśli stary certyfikat
+  jest wtedy ważny krócej niż 14 dni, opis PR mówi wprost, że rollbackiem jest już
+  tylko ścieżka awaryjna;
+- termin Chrome/Edge 2027-03-15 z polityki kryptograficznej wypada 10 dni **po**
+  wygaśnięciu obecnego certyfikatu.
+
+**Kontyngencja (plan B):** jeśli 2027-02-15 PR 4 nie jest scalony (np. ceremonia się
+opóźnia), Grzegorz **decyduje tego dnia** o kolejnym ręcznym odnowieniu z OPNsense,
+tą samą drogą co 2026-12-25 — najlepiej już z nowym kluczem (ryzyka). To dotychczasowa
+procedura, nie nowy mechanizm; znika w kroku 3 razem z SealedSecretem.
 
 Trzy kroki, każdy osobnym PR:
 
@@ -344,7 +363,7 @@ Trzy kroki, każdy osobnym PR:
 2. **Przełączenie** — `tlsStore.default.defaultCertificate.secretName:
    dev-home-wildcard-tls`. Traefik przeładowuje konfigurację dynamicznie (provider
    Kubernetes CRD obserwuje Secrety), bez restartu podów. Stary SealedSecret dalej
-   istnieje — rollback = revert jednej linii (o ile stary Secret jest ważny, wyżej).
+   istnieje — rollback = revert jednej linii (do 2027-03-05, wyżej).
 3. **Sprzątanie** — usunięcie `dev-home-default-certificate.yaml`. **Bramka
    sprzątania:**
    dopiero gdy (a) `notAfter` starego certyfikatu jest zapisany w opisie PR,
@@ -482,7 +501,8 @@ Reguły, które dotyczą tego projektu:
 
 **Żaden klucz CA w łańcuchu nie jest P-256**, więc termin Chrome/Edge z 2027-03-15
 nie dotyczy tego łańcucha niezależnie od tego, czy obejmuje prywatne rooty. Dla
-porównania obecny liść jest RSA 8192 — zgodny z polityką, ale wygasły.
+porównania obecny liść (ręczny, z OPNsense) jest RSA 8192, nie ECDSA P-384 z
+polityki dla nowych certyfikatów; liść z cert-managera to poprawia.
 
 **Sealed Secrets.** Według handoffu kontroler sealed-secrets używa RSA; odczyt
 2026-12-25 potwierdza, że publiczny certyfikat kontrolera to RSA 4096 (Zadanie 0 planu
@@ -525,7 +545,8 @@ przeglądarki). Patrz dług.
 | Pośredni CA wygasa z rootem 2033-11-24; CA Issuer wystawia liście dłuższe niż CA | Po ok. 2033-08-26 nowe liście przeżywają łańcuch | Alert `JabbasCaRotationDue` od 2033-08-01 (D7); właściciel: Grzegorz |
 | Wyciek klucza pośredniego (etcd, klucz sealed-secrets) | Fałszywe certyfikaty `*.dev.home` | Ograniczenie nazw; zakres `strict` SealedSecretu |
 | Wyciek klucza roota przy ceremonii | Podrobienie dowolnej domeny | Eksport prosto do katalogu tymczasowego poza iCloud i Time Machine, skasowanie po podpisie, kontrola historii/schowka (D3) |
-| Stary certyfikat wygasa przed sprzątaniem albo rollbackiem — **zmaterializowane 2026-12-24** | Revert przełączenia albo sprzątania wraca na wygasły certyfikat | Doraźny ręczny certyfikat (decyzja Grzegorza, D4) albo świadome przełączenie bez rollbacku; bramka sprzątania + ścieżka awaryjna (D4) |
+| Stary certyfikat wygasa 2027-03-05, bez alertu (poprzedni wygasł tak 2026-12-24) | Przerwa TLS na `*.dev.home`, jeśli migracja się nie zmieści; po tej dacie revert przełączenia albo sprzątania wraca na wygasły certyfikat | Cel: PR 4 do 2027-02-15; kontyngencja: decyzja Grzegorza 2027-02-15 o ręcznym odnowieniu z OPNsense (D4); bramka sprzątania + ścieżka awaryjna (D4) |
+| Klucz liścia nie wymieniony przy odnowieniu 2026-12-25 (`tls.key` bez zmian; ten sam klucz jest w historii Gita jako SealedSecret) | Ujawnienie klucza sealed-secrets (np. „harvest now" na age/X25519, niżej) odsłania klucz obecnego liścia `*.dev.home` w całym okresie jego ważności | Liść z cert-managera ma nowy klucz P-384 przy każdym odnowieniu (`rotationPolicy: Always`) i nigdy nie trafia do Gita; przy ewentualnym ręcznym odnowieniu (kontyngencja) — nowy klucz |
 | Klucz sealed-secrets w Git zaszyfrowany age/`ssh-ed25519` (X25519) | Przyszłe złamanie X25519 + kopia historii repo = odszyfrowanie wszystkich SealedSecretów, w tym klucza pośredniego | Ograniczenie nazw pośredniego do `dev.home`; rotacja i ponowne zaszyfrowanie — dług poza planem |
 | Klient nie obsługuje ECDSA P-384 | Błąd TLS u starego urządzenia | P-384 obsługują Go, OpenSSL, Apple i współczesne przeglądarki; liście testowe P-384 w ceremonii; test konsumentów po przełączeniu (Zadanie 5) |
 | vmalert nie ładuje reguł z `cert-manager` (selektory, zmiana domyślnej wartości chartu `vm-stack`) | Wszystkie alerty z D7 milczą bez błędu | Kryterium akceptacji: grupy widoczne w `/api/v1/rules` vmalerta (D7), powtarzane po każdej aktualizacji `vm-stack` |
@@ -537,12 +558,11 @@ przeglądarki). Patrz dług.
 
 | Etap | PR | Zawartość | Kto / status |
 |---|---|---|---|
-| — | — | **Doraźny ręczny certyfikat** do `dev-home-default-certificate` (obecny wygasł 2026-12-24) | **Decyzja i wykonanie: Grzegorz**, poza tym planem; od niej zależy, czy przełączenie ma rollback (D4) |
 | 0 | — | Odczyty: obecny certyfikat (wystawca, `notAfter`, SAN, algorytm), hosty, sekrety TLS spoza Git, weryfikacja chartu `v1.22.0`, selektory vmalert, algorytmy łańcuchów i wymiana kluczy, klucz sealed-secrets | Jarvis (odczyty, `helm show`/`helm template` na serwerze); odczyt wartości Secretów tylko z [ZGODA] |
 | 1a | PR 1 | `cert-manager-release` + HelmRepository + alerty | Jarvis przygotowuje, **merge: Grzegorz** |
 | 1b | PR 2 | Ceremonia pośredniego CA (B2), SealedSecret, `ClusterIssuer`, reguła rotacji, `cert-manager-config` | **Decyzja podjęta (B2); ceremonia: wyłącznie Grzegorz** — Etap czeka już tylko na jej wykonanie. Gałąź i PR: Jarvis; merge: Grzegorz |
 | 2a | PR 3 | `Certificate` obok | merge: Grzegorz; odczyt Secretu do weryfikacji łańcucha **pyta o zgodę** |
-| 2b | PR 4 | Przełączenie `tlsStore` | merge: Grzegorz; test logowania OIDC: Grzegorz |
+| 2b | PR 4 | Przełączenie `tlsStore` — **cel: najpóźniej 2027-02-15** (stary certyfikat ważny do 2027-03-05) | merge: Grzegorz; test logowania OIDC: Grzegorz. Niescalony 2027-02-15 → decyzja Grzegorza o ręcznym odnowieniu z OPNsense (kontyngencja, D4) |
 | — | — | Wymuszone odnowienie (`cmctl renew`) | Grzegorz na Macu |
 | 2c | PR 5 | Usunięcie SealedSecretu, aktualizacja `AGENTS.md` | po bramce sprzątania; merge: Grzegorz |
 
@@ -555,10 +575,10 @@ Jarvisa są `flux` i `helm` (odczyt 2026-12-25); brakuje `kustomize`, `yq`,
 
 ## Założenia i otwarte pytania
 
-1. Obecny `dev-home-default-certificate`: odczytany 2026-12-25 — wystawca
-   `jabbas-ca`, SAN `dev.home` + `*.dev.home`, RSA 8192, **wygasł 2026-12-24**.
-   Zadanie 0 powtarza odczyt (po ewentualnym doraźnym certyfikacie zmienią się
-   `notAfter` i algorytm).
+1. Obecny `dev-home-default-certificate`: odczytany 2026-12-25 po ręcznym odnowieniu —
+   wystawca `jabbas-ca`, SAN `dev.home` + `*.dev.home`, RSA 8192, serial 33 (`0x21`),
+   ważny do **2027-03-05 20:58:58 GMT**. Zadanie 0 powtarza odczyt (kolejne ręczne
+   odnowienie z kontyngencji zmieni `notAfter`).
 2. Czy na klastrze są ręcznie utworzone sekrety `kubernetes.io/tls` spoza Git —
    Zadanie 0. Każdy znaleziony dostaje wiersz w inwentaryzacji przed Etapem 2.
 3. Która kopia `jabbas-ca` jest właścicielem Secretu w `grafana` — Zadanie 0.
@@ -584,8 +604,8 @@ ograniczeń nazw (→ powrót do D3).
   Przypomnienie: alert `JabbasCaRotationDue` (e-mail od 2033-08-01). Wtedy ponownie
   ocenić trust-managera. Zostaje w tym terminie: RSA 4096 według handoffu jest
   bezpieczne, więc polityka kryptograficzna nie przyspiesza rotacji.
-- **Doraźny certyfikat `*.dev.home`** — obecny wygasł 2026-12-24; decyzja i wykonanie
-  Grzegorza przed PR 4 (D4).
+- **Kontyngencja terminu 2027-03-05** — jeśli PR 4 nie jest scalony 2027-02-15,
+  decyzja Grzegorza o ręcznym odnowieniu z OPNsense (D4).
 
 **Polityka kryptograficzna — osobne zadania, nie ten PR** (zasada crypto-agility
 obowiązuje także w nich: algorytm i rozmiar w jednym miejscu, jak `privateKey` w

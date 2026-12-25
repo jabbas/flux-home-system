@@ -24,9 +24,10 @@ Sealed Secrets, Traefik, operator VictoriaMetrics (konwersja `ServiceMonitor` /
 wykonanie). D3 rozstrzygnięte: **B2**. Pośredni i liść: ECDSA P-384 (polityka
 kryptograficzna właściciela).
 
-**Stan na 2026-12-25:** obecny certyfikat `*.dev.home` **wygasł 2026-12-24**. PR 1–3
-mogą iść bez zmian; przed PR 4 decyzja Grzegorza (doraźny certyfikat albo przełączenie
-bez rollbacku) — Zadanie 5 Krok 0, design D4.
+**Termin:** obecny certyfikat `*.dev.home` (odnowiony ręcznie 2026-12-25 po
+wygaśnięciu poprzedniego 2026-12-24) jest ważny do **2027-03-05 20:58:58 GMT**. Cel:
+PR 4 scalony najpóźniej **2027-02-15**; jeśli nie — tego dnia decyzja Grzegorza o
+kolejnym ręcznym odnowieniu z OPNsense (kontyngencja, design D4).
 
 ---
 
@@ -135,19 +136,18 @@ Drugie polecenie wydziela pierwszy certyfikat (liść). W `-text` odczytaj sekcj
 **Zapisz do `recon.md`:** wystawcę, `notAfter`, odcisk SHA-256, algorytm i rozmiar
 klucza oraz **pełny zbiór SAN**.
 
-Odczyt 2026-12-25 (punkt odniesienia): wystawca `jabbas-ca`, SAN `DNS:dev.home,
-DNS:*.dev.home`, RSA 8192, `notAfter` **2026-12-24 21:34:21 GMT — wygasły**.
+Odczyt 2026-12-25 ok. 22:00 UTC, po ręcznym odnowieniu (punkt odniesienia): wystawca
+`jabbas-ca`, SAN `DNS:dev.home, DNS:*.dev.home`, RSA 8192, `serial=21` (`openssl`
+wypisuje szesnastkowo; dziesiętnie 33), `notBefore=Feb  1 20:58:58 2026 GMT`,
+`notAfter=Mar  5 20:58:58 2027 GMT`. Inny serial albo `notAfter` = certyfikat
+odnowiony od tamtej pory — zapisz nowe wartości.
 
 Bramki:
 
 - `issuer` ≠ `CN=jabbas-ca` (np. istnieje już jakieś pośrednie) → stop, decyzja Grzegorza.
-- `openssl x509 -in $TMPDIR/opencode/cert-manager/before-leaf.pem -noout -checkend 0`
-  zwraca „will expire" (certyfikat wygasły) → **przed PR 4** potrzebna decyzja
-  Grzegorza (design D4): doraźny ręczny certyfikat P-384 w
-  `dev-home-default-certificate` (wtedy powtórz ten krok i zapisz nowe wartości) albo
-  świadome przełączenie bez rollbacku. Etapy 1–3 (PR 1–3) mogą iść bez niej.
-- Ważny, ale `notAfter` < 60 dni od dziś → poinformuj Grzegorza: Etap 2 ma
-  pierwszeństwo, a stary certyfikat nie posłuży długo jako rollback.
+- `notAfter` < 60 dni od dziś (dla 2027-03-05: od ok. 2027-01-04) → poinformuj
+  Grzegorza: Etap 2 ma pierwszeństwo, a stary certyfikat nie posłuży długo jako
+  rollback; przypomnij termin decyzji kontyngencji 2027-02-15 (design D4).
 - Każda nazwa SAN starego certyfikatu, której **nie pokrywa** `*.dev.home` (wildcard
   pokrywa dokładnie jeden poziom: `grafana.dev.home` tak, apeks `dev.home` i
   `a.b.dev.home` nie), a która leży w `dev.home` → musi być w `dnsNames` w
@@ -1465,17 +1465,19 @@ Gałąź: `jarvis/traefik-cert-manager-certificate` od `origin/main`.
 
 - [ ] **Krok 0: Warunek rollbacku (design D4)** — Host: serwer
 
-Obecny certyfikat wygasł 2026-12-24. Powtórz Zadanie 0 Krok 2 i sprawdź:
+Powtórz Zadanie 0 Krok 2 i sprawdź, ile zostało ważności starego certyfikatu
+(1209600 s = 14 dni):
 
 ```bash
-openssl x509 -in $TMPDIR/opencode/cert-manager/before-leaf.pem -noout -enddate -checkend 0
+openssl x509 -in $TMPDIR/opencode/cert-manager/before-leaf.pem -noout -serial -enddate -checkend 1209600
 ```
 
-- `Certificate will not expire` → Grzegorz wystawił doraźny certyfikat; rollback 2b
-  (revert PR 4) jest realny. Zapisz nowe `notAfter` w `pr4-body.md`.
-- `Certificate will expire` → PR 4 idzie **tylko** po pisemnej decyzji Grzegorza
-  „przełączenie bez rollbacku" (wpisanej do `pr4-body.md`); rollbackiem jest wtedy
-  ścieżka awaryjna z design D4, nie revert.
+Oczekiwane (przy celu PR 4 do 2027-02-15): `notAfter=Mar  5 20:58:58 2027 GMT`,
+`Certificate will not expire` — rollback 2b (revert PR 4) jest realny do 2027-03-05.
+Zapisz `notAfter` w `pr4-body.md`. `Certificate will expire` (zostało < 14 dni) → PR 4
+tylko po decyzji Grzegorza z kontyngencji (ręczne odnowienie z OPNsense przed
+przełączeniem albo przełączenie z rollbackiem wyłącznie przez ścieżkę awaryjną D4),
+wpisanej do `pr4-body.md`.
 
 - [ ] **Krok 1: Zmiana w `flux/infrastructure/traefik/release-internal.yaml`**
 
@@ -1489,8 +1491,8 @@ openssl x509 -in $TMPDIR/opencode/cert-manager/before-leaf.pem -noout -enddate -
 ```
 
 - [ ] **Krok 2: Walidacja, opis PR, commit, PR** — `fix(traefik): serve cert-manager issued dev.home certificate`.
-  W opisie PR (`pr4-body.md`): wynik Kroku 0 i rollback — revert tej jednej linii
-  (jeśli stary certyfikat jest ważny) albo ścieżka awaryjna D4. **[ZGODA] merge: Grzegorz.**
+  W opisie PR (`pr4-body.md`): wynik Kroku 0 i rollback — revert tej jednej linii,
+  realny do `notAfter` starego certyfikatu (2027-03-05). **[ZGODA] merge: Grzegorz.**
 
 - [ ] **Krok 3: Weryfikacja serwowanego certyfikatu**
 
@@ -1541,7 +1543,7 @@ Grafany i Headlampa przez 24 h.
 **Rollback 2b:** [ZGODA] revert PR 4 — `secretName` wraca na
 `dev-home-default-certificate`, który wciąż istnieje; Traefik przełącza w sekundach.
 Robić natychmiast przy jakimkolwiek `x509` / `unknown authority` / `name constraint`
-— **o ile** Krok 0 pokazał ważny stary certyfikat. Przy wygasłym revert wraca na
+— do `notAfter` starego certyfikatu (2027-03-05). Po tej dacie revert wraca na
 certyfikat wygasły: wtedy ścieżka awaryjna z design D4.
 
 ---
@@ -1601,9 +1603,9 @@ tego zadania. Bez `cmctl` Zadanie 7 nie startuje.
      automatyczne odnowienie (design D4);
   3. minęły ≥ 24 h od Zadania 5 bez `x509` u konsumentów.
 
-  Jeśli stary certyfikat jest wygasły (stan z 2026-12-25, o ile nie było doraźnego)
-  albo wygasa w ciągu 14 dni — opis PR mówi wprost, że rollbackiem nie jest już
-  revert, tylko ścieżka awaryjna z design D4.
+  Jeśli stary certyfikat (dziś: do 2027-03-05) wygasa w ciągu 14 dni albo już
+  wygasł — opis PR mówi wprost, że rollbackiem nie jest już revert, tylko ścieżka
+  awaryjna z design D4.
 
 - [ ] **Krok 2: Nikt nie używa starego Secretu**
 
@@ -1679,8 +1681,8 @@ cofnąć przed nim, jeśli są już na `main`.
 
 | Stan | Jak wrócić | Skutek |
 |---|---|---|
-| po PR 5 | revert PR 5, potem PR 4 | Traefik na starym SealedSecret — tylko jeśli jest ważny (doraźny certyfikat, Zadanie 5 Krok 0); wygasły (stan 2026-12-25) → ścieżka awaryjna (D4) |
-| po PR 4 | revert PR 4 | natychmiastowe, Traefik przeładowuje — na wygasły certyfikat, jeśli nie było doraźnego; wtedy ścieżka awaryjna (D4) |
+| po PR 5 | revert PR 5, potem PR 4 | Traefik na starym SealedSecret — tylko do jego `notAfter` (2027-03-05); potem ścieżka awaryjna (D4) |
+| po PR 4 | revert PR 4 | natychmiastowe, Traefik przeładowuje — do 2027-03-05; potem ścieżka awaryjna (D4) |
 | po PR 3 | (najpierw PR 5, potem PR 4, jeśli scalone) revert PR 3 | osierocony Secret, nieszkodliwy |
 | po PR 2 | (najpierw PR 5, PR 4, PR 3, jeśli scalone) revert PR 2 | brak issuera |
 | po PR 1 | (najpierw PR 5, PR 4, PR 3, PR 2, jeśli scalone) revert PR 1 | `helm uninstall`, CRD zostają; ponowna instalacja — przypadek do sprawdzenia (Zadanie 1, Rollback 1a) |
