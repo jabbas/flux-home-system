@@ -11,27 +11,29 @@ spec:
     - name: cert-manager
       rules:
         - alert: CertManagerCertificateNotReady
-          expr: max by (namespace, name) (certmanager_certificate_ready_status{condition="False"}) == 1
+          # Etykieta namespace to namespace poda cert-managera; prawdziwy namespace
+          # Certificate jest w exported_namespace (scrape z honorLabels: false).
+          expr: max by (exported_namespace, name) (certmanager_certificate_ready_status{condition="False"}) == 1
           for: 15m
           labels:
             severity: warning
           annotations:
-            summary: "Certificate {{ $labels.namespace }}/{{ $labels.name }} nie jest Ready od 15 minut"
-            description: "kubectl describe certificate {{ $labels.name }} --namespace {{ $labels.namespace }} --context admin@k8s"
+            summary: "Certificate {{ $labels.exported_namespace }}/{{ $labels.name }} nie jest Ready od 15 minut"
+            description: "kubectl describe certificate {{ $labels.name }} --namespace {{ $labels.exported_namespace }} --context admin@k8s"
         - alert: CertManagerCertificateExpiringSoon
           # renewBefore to 30 dni, wiec ponizej 14 dni odnowienie zawodzi od ponad
           # 2 tygodni. "> 0": metryka ma wartosc 0, gdy certyfikat nie ma jeszcze
           # notAfter - bez filtra bylby falszywy alarm.
           expr: |
             (
-              min by (namespace, name) (certmanager_certificate_expiration_timestamp_seconds > 0)
+              min by (exported_namespace, name) (certmanager_certificate_expiration_timestamp_seconds > 0)
               - time()
             ) < 14 * 24 * 3600
           for: 1h
           labels:
             severity: critical
           annotations:
-            summary: "Certificate {{ $labels.namespace }}/{{ $labels.name }} wygasa za mniej niz 14 dni"
+            summary: "Certificate {{ $labels.exported_namespace }}/{{ $labels.name }} wygasa za mniej niz 14 dni"
             description: "Odnowienie nie dziala. Sprawdz CertificateRequest i logi deployment/cert-manager."
         - alert: CertManagerMetricsAbsent
           # Bez metryk dwa powyzsze alerty milkna razem z cert-managerem.
