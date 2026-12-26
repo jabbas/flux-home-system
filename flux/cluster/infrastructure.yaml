@@ -455,9 +455,10 @@ spec:
   dependsOn:
     - name: sources
 
-# cert-manager rozdzielony na release i config (wzor metallb/tekton): ClusterIssuer
-# i Certificate wymagaja CRD i dzialajacego webhooka. wait: true czeka na Ready
-# HelmRelease, a ta na Job startupapicheck - to jest bramka "webhook odpowiada".
+# cert-manager is split into release and config (pattern of metallb/tekton): ClusterIssuer
+# and Certificate need the CRDs and a working webhook. wait: true waits for the
+# HelmRelease to be Ready, which waits for the startupapicheck Job - that is the
+# "webhook responds" gate.
 ---
 apiVersion: kustomize.toolkit.fluxcd.io/v1
 kind: Kustomization
@@ -476,11 +477,11 @@ spec:
   dependsOn:
     - name: sources
 
-# Certificate Traefika zyje tutaj, nie w traefik/: inaczej traefik zalezalby od
-# cert-managera, a ten (przez CRD z victoria-metrics) posrednio od traefika -
-# zakleszczenie na swiezym bootstrapie. traefik w dependsOn = namespace
-# traefik-system juz istnieje. PrometheusRule w tym katalogu jest bezpieczny
-# przechodnio: cert-manager-release nie bedzie Ready bez tych CRD.
+# The Traefik Certificate lives here, not in traefik/: otherwise traefik would depend on
+# cert-manager, which (through the CRDs from victoria-metrics) indirectly depends on
+# traefik - a deadlock on a fresh bootstrap. traefik in dependsOn = the traefik-system
+# namespace already exists. The PrometheusRule in this directory is safe transitively:
+# cert-manager-release will not be Ready without those CRDs.
 ---
 apiVersion: kustomize.toolkit.fluxcd.io/v1
 kind: Kustomization

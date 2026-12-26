@@ -1,7 +1,7 @@
 ---
-# Jedyny issuer w klastrze. Secret jabbas-dev-home-ca lezy w namespace
-# cert-manager (cluster resource namespace). CA Issuer nie sprawdza
-# nameConstraints przy wystawianiu - egzekwuja je klienci.
+# The only issuer in the cluster. The jabbas-dev-home-ca Secret lives in the
+# cert-manager namespace (the cluster resource namespace). A CA Issuer does not
+# check nameConstraints when issuing - clients enforce them.
 apiVersion: cert-manager.io/v1
 kind: ClusterIssuer
 metadata:

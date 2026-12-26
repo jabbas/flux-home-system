@@ -1,16 +1,16 @@
 ---
-# Domyslny certyfikat traefik-internal dla wszystkich hostow *.dev.home.
-# Ingressy nie maja spec.tls ani adnotacji cert-managera (design D5).
-# Odnawiany 30 dni przed koncem; Traefik przeladowuje Secret sam.
-# ECDSA P-384 jawnie: polityka kryptograficzna wlasciciela wyklucza nowe
-# klucze tylko na 256-bitowym ECC; P-384 jest tez domyslne w 1.22, jawna
-# wartosc chroni przed zmiana domyslnych. Jedyne miejsce z algorytmem liscia
-# (crypto-agility; design D1 i "Zgodnosc z polityka kryptograficzna").
-# Apeks dev.home: jest w SAN starego certyfikatu (warunek stary <= nowy, D4).
-# usages jawnie: bez nich lisc nie ma Extended Key Usage (serverAuth), bo
-# cert-manager 1.22 nie dodaje go domyslnie (dla ECDSA tylko digital signature).
-# Ceremonia weryfikatorow (Go, Apple) testowala liscie z serverAuth.
-# key encipherment zbedny: ECDSA nie szyfruje kluczem.
+# Default certificate of traefik-internal for all *.dev.home hosts.
+# Ingresses have neither spec.tls nor cert-manager annotations (design D5).
+# Renewed 30 days before expiry; Traefik reloads the Secret by itself.
+# ECDSA P-384 explicitly: the owner's cryptographic policy forbids new keys
+# on 256-bit ECC only; P-384 is also the 1.22 default, the explicit value
+# guards against a change of defaults. The only place that sets the leaf
+# algorithm (crypto-agility; design D1 and "Compliance with the cryptographic policy").
+# The dev.home apex is in the SAN of the old certificate (old <= new condition, D4).
+# usages set explicitly: without them the leaf has no Extended Key Usage (serverAuth),
+# because cert-manager 1.22 does not add it by default (only digital signature for ECDSA).
+# The verifier ceremony (Go, Apple) tested leaves with serverAuth.
+# key encipherment is unnecessary: ECDSA does not encrypt with its key.
 apiVersion: cert-manager.io/v1
 kind: Certificate
 metadata:

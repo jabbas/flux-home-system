@@ -1,9 +1,9 @@
 ---
-# Przypomnienie o rotacji jabbas-ca i posredniego jabbas-dev-home-ca.
-# cert-manager nie eksportuje metryki waznosci CA, a CA Issuer wystawia liscie,
-# ktore przezywaja CA. Epoka = notAfter posredniego - 115 dni (2033-08-01 00:00 UTC
-# dla notAfter 2033-11-24); od notAfter - 90 dni nowe liscie (90 dni) przezylyby
-# posredni. Przy kazdej rotacji CA podbij epoke. Plan rotacji:
+# Reminder to rotate jabbas-ca and the intermediate jabbas-dev-home-ca.
+# cert-manager does not export a CA validity metric, and a CA Issuer issues leaves
+# that outlive the CA. Epoch = intermediate notAfter - 115 days (2033-08-01 00:00 UTC
+# for notAfter 2033-11-24); from notAfter - 90 days new leaves (90 days) would outlive
+# the intermediate. Bump the epoch on every CA rotation. Rotation plan:
 # docs/plans/2026-12-25-cert-manager-design.md (D3, D7).
 apiVersion: monitoring.coreos.com/v1
 kind: PrometheusRule

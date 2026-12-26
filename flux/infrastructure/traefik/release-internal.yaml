@@ -58,6 +58,6 @@ spec:
     tlsStore:
       default:
         defaultCertificate:
-          # Wystawiany i odnawiany przez cert-manager:
+          # Issued and renewed by cert-manager:
           # flux/infrastructure/cert-manager/config/dev-home-wildcard-certificate.yaml
           secretName: dev-home-wildcard-tls

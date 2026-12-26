@@ -1,6 +1,6 @@
 ---
-# Nieudane odnowienie nie moze przejsc po cichu. Konwertowane przez operator
-# VictoriaMetrics na VMRule; trafia do istniejacego Alertmanagera.
+# A failed renewal must not pass silently. Converted by the VictoriaMetrics
+# operator into a VMRule; routed to the existing Alertmanager.
 apiVersion: monitoring.coreos.com/v1
 kind: PrometheusRule
 metadata:
@@ -11,13 +11,13 @@ spec:
     - name: cert-manager
       rules:
         - alert: CertManagerCertificateNotReady
-          # Etykieta namespace to namespace poda cert-managera; prawdziwy namespace
-          # Certificate jest w exported_namespace (scrape z honorLabels: false).
-          # Obie reguly Certificate zaleza od honorLabels: false w ServiceMonitor /
-          # VMServiceScrape. Zmiana honorLabels albo relabelingu wymaga
-          # rownoczesnej zmiany tych regul: bez etykiety exported_namespace
-          # "by (exported_namespace, name)" po cichu scali grupy po samym name,
-          # a adnotacje wyrenderuja pusty namespace.
+          # The namespace label is the namespace of the cert-manager pod; the real
+          # namespace of the Certificate is in exported_namespace (scrape with
+          # honorLabels: false). Both Certificate rules depend on honorLabels: false
+          # in the ServiceMonitor / VMServiceScrape. Changing honorLabels or
+          # relabeling requires changing these rules at the same time: without the
+          # exported_namespace label "by (exported_namespace, name)" silently merges
+          # groups by name alone, and the annotations render an empty namespace.
           expr: max by (exported_namespace, name) (certmanager_certificate_ready_status{condition="False"}) == 1
           for: 15m
           labels:
@@ -26,9 +26,9 @@ spec:
             summary: "Certificate {{ $labels.exported_namespace }}/{{ $labels.name }} nie jest Ready od 15 minut"
             description: "kubectl describe certificate {{ $labels.name }} --namespace {{ $labels.exported_namespace }} --context admin@k8s"
         - alert: CertManagerCertificateExpiringSoon
-          # renewBefore to 30 dni, wiec ponizej 14 dni odnowienie zawodzi od ponad
-          # 2 tygodni. "> 0": metryka ma wartosc 0, gdy certyfikat nie ma jeszcze
-          # notAfter - bez filtra bylby falszywy alarm.
+          # renewBefore is 30 days, so below 14 days renewal has been failing for
+          # over 2 weeks. "> 0": the metric is 0 while the certificate has no
+          # notAfter yet - without the filter it would be a false alarm.
           expr: |
             (
               min by (exported_namespace, name) (certmanager_certificate_expiration_timestamp_seconds > 0)
@@ -41,7 +41,7 @@ spec:
             summary: "Certificate {{ $labels.exported_namespace }}/{{ $labels.name }} wygasa za mniej niz 14 dni"
             description: "Odnowienie nie dziala. Sprawdz CertificateRequest i logi deployment/cert-manager."
         - alert: CertManagerMetricsAbsent
-          # Bez metryk dwa powyzsze alerty milkna razem z cert-managerem.
+          # Without metrics the two alerts above go silent together with cert-manager.
           expr: absent(up{namespace="cert-manager"} == 1)
           for: 30m
           labels:

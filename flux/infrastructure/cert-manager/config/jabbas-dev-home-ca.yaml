@@ -1,8 +1,8 @@
 ---
-# Klucz posredniego CA "jabbas-dev-home-ca" (ECDSA P-384), podpisanego przez
-# jabbas-ca (klucz roota w OPNsense); nameConstraints: tylko dev.home, bez
-# adresow IP; wazny do 2033-11-24. tls.crt = posredni + root. Ceremonia:
-# docs/plans/2026-12-25-cert-manager-implementation.md (Zadanie 2).
+# Key of the intermediate CA "jabbas-dev-home-ca" (ECDSA P-384), signed by
+# jabbas-ca (root key in OPNsense); nameConstraints: dev.home only, no IP
+# addresses; valid until 2033-11-24. tls.crt = intermediate + root. Ceremony:
+# docs/plans/2026-12-25-cert-manager-implementation.md (Task 2).
 apiVersion: bitnami.com/v1alpha1
 kind: SealedSecret
 metadata:
