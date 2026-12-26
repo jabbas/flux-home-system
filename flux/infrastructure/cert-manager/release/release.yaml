@@ -11,10 +11,10 @@ spec:
 
   install:
     remediation:
-      # Bez limitu: na swiezym klastrze CRD PrometheusRule i ServiceMonitor
-      # (prometheus-operator-crds w victoria-metrics) moga pojawic sie w
-      # odstepie; przy limicie 3 HelmRelease moglby utknac. Prawdziwy blad
-      # dalej widac jako HelmRelease nie-Ready. Precedens:
+      # No limit: on a fresh cluster the PrometheusRule and ServiceMonitor CRDs
+      # (prometheus-operator-crds in victoria-metrics) may appear with a delay;
+      # with a limit of 3 the HelmRelease could get stuck. A real error is still
+      # visible as a HelmRelease that is not Ready. Precedent:
       # generated-secrets-operator/release.yaml.
       retries: -1
 
@@ -34,30 +34,30 @@ spec:
 
   values:
     crds:
-      # CRD renderowane przez chart, wiec Helm je tez aktualizuje ...
+      # CRDs are rendered by the chart, so Helm upgrades them too ...
       enabled: true
-      # ... i zostawia przy uninstallu/remediacji (helm.sh/resource-policy: keep),
-      # razem ze wszystkimi Certificate i ClusterIssuer.
+      # ... and keeps them on uninstall/remediation (helm.sh/resource-policy: keep),
+      # together with all Certificates and ClusterIssuers.
       keep: true
 
     global:
       leaderElection:
-        # Domyslnie kube-system; wszystkie obiekty komponentu trzymamy u siebie.
+        # Defaults to kube-system; we keep all objects of the component in our own namespace.
         namespace: cert-manager
 
-    # Jedna replika kazdego komponentu, bez PodDisruptionBudget: certyfikaty
-    # 90 dni z odnowieniem 30 dni przed koncem, wiec minuty niedostepnosci przy
-    # restarcie wezla niczego nie psuja, a PDB przy 1 replice blokowalby
-    # drenowanie wezla przy aktualizacji Talosa.
+    # One replica of each component, no PodDisruptionBudget: certificates last
+    # 90 days and renew 30 days before expiry, so minutes of unavailability during
+    # a node restart break nothing, while a PDB with one replica would block
+    # node drains during Talos upgrades.
     replicaCount: 1
 
-    # Skasowanie Certificate nie kasuje jego Secretu: przy wycofaniu albo awarii
-    # Traefik dalej serwuje certyfikat do konca waznosci.
+    # Deleting a Certificate does not delete its Secret: on rollback or failure
+    # Traefik keeps serving the certificate until it expires.
     enableCertificateOwnerRef: false
 
     extraArgs:
-      # Bez ingress-shim: adnotacje cert-manager.io/* na Ingressach nic nie robia.
-      # Jedyna droga do certyfikatu to jawny Certificate (design D5).
+      # No ingress-shim: cert-manager.io/* annotations on Ingresses do nothing.
+      # The only way to get a certificate is an explicit Certificate (design D5).
       - --controllers=*,-ingress-shim
 
     resources:
@@ -93,10 +93,10 @@ spec:
         limits:
           memory: 64Mi
 
-    # Scrapowane przez vmagent: operator VictoriaMetrics konwertuje ServiceMonitor
-    # (konwerter wlaczony, vmagent selectAllByDefault). CRD pochodzi z
-    # prometheus-operator-crds w Kustomization victoria-metrics - patrz komentarz
-    # w kustomization.yaml tego katalogu.
+    # Scraped by vmagent: the VictoriaMetrics operator converts the ServiceMonitor
+    # (converter enabled, vmagent selectAllByDefault). The CRD comes from
+    # prometheus-operator-crds in the victoria-metrics Kustomization - see the
+    # comment in kustomization.yaml of this directory.
     prometheus:
       enabled: true
       servicemonitor:

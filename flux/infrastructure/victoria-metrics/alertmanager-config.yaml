@@ -10,8 +10,8 @@ stringData:
     global:
       smtp_smarthost: smtp-relay.gmail.com:587
       smtp_from: alertmanager@jabbas.eu
-      # smtp-relay.gmail.com zrywa polaczenie ("421 4.7.0 ... (EHLO)") na domyslne
-      # `EHLO localhost`, wiec Alertmanager musi przedstawic sie prawdziwa nazwa.
+      # smtp-relay.gmail.com drops the connection ("421 4.7.0 ... (EHLO)") on the default
+      # `EHLO localhost`, so Alertmanager must introduce itself with a real name.
       smtp_hello: alertmanager.dev.home
       smtp_require_tls: true
 

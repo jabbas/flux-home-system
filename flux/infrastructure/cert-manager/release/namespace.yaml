@@ -4,9 +4,9 @@ kind: Namespace
 metadata:
   name: cert-manager
   labels:
-    # Chart cert-managera (controller, webhook, cainjector, startupapicheck)
-    # deklaruje non-root, seccomp RuntimeDefault, allowPrivilegeEscalation false.
-    # Naruszenie profilu = glosny blad instalacji, nie cichy.
+    # The cert-manager chart (controller, webhook, cainjector, startupapicheck)
+    # declares non-root, seccomp RuntimeDefault, allowPrivilegeEscalation false.
+    # A profile violation is a loud install error, not a silent one.
     pod-security.kubernetes.io/enforce: restricted
     pod-security.kubernetes.io/audit: restricted
     pod-security.kubernetes.io/warn: restricted
