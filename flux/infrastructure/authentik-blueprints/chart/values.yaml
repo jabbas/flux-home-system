@@ -26,6 +26,8 @@ groups:
     superuser: false
   - name: firecrawl-admins
     superuser: false
+  - name: postiz-admins
+    superuser: false
 
 # Users to create
 users:
@@ -39,6 +41,7 @@ users:
       - monitoring-admins
       - tekton-admins
       - firecrawl-admins
+      - postiz-admins
 
 # OIDC configuration
 oidc:
@@ -62,6 +65,13 @@ oidc:
   grafana:
     clientId: grafana-id
     icon: https://grafana.com/static/assets/img/fav32.png
+
+  postiz:
+    clientId: postiz-id
+    # Postiz sends the browser back to <FRONTEND_URL>/settings (flux-homeapps, postiz.url).
+    redirectUri: https://postiz.jabbas.eu/settings
+    # Pinned to the Postiz tag, so the address keeps answering 200 (checked for v2.30.0).
+    icon: https://raw.githubusercontent.com/gitroomhq/postiz-app/v2.30.0/apps/frontend/public/logo.svg
 
   tekton:
     icon: https://raw.githubusercontent.com/cncf/artwork/main/projects/tekton/icon/color/tekton-icon-color.svg

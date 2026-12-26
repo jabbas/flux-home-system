@@ -1,0 +1,66 @@
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: {{ include "authentik-blueprints.fullname" . }}-postiz
+  labels:
+    {{- include "authentik-blueprints.componentLabels" (dict "context" . "component" "postiz") | nindent 4 }}
+data:
+  postiz.yaml: |
+    version: 1
+    metadata:
+      name: Postiz OAuth Setup
+      labels:
+        blueprints.goauthentik.io/instantiate: "true"
+    entries:
+      # OAuth2 provider for Postiz (its generic OAuth login, GENERIC provider)
+      - model: authentik_providers_oauth2.oauth2provider
+        id: postiz-provider
+        identifiers:
+          name: Postiz OAuth
+        attrs:
+          client_id: {{ .Values.oidc.postiz.clientId | quote }}
+          client_secret: !Env [AUTHENTIK_POSTIZ_SECRET, "fallback-secret"]
+          client_type: confidential
+          # authentik 2026.8 rejects /authorize when the grant is not listed;
+          # the model default is an empty list, so blueprint-created providers allow nothing.
+          grant_types:
+            - authorization_code
+            - refresh_token
+          authorization_flow: !Find [authentik_flows.flow, [slug, default-provider-authorization-implicit-consent]]
+          invalidation_flow: !Find [authentik_flows.flow, [slug, default-provider-invalidation-flow]]
+          # Postiz sends the browser back to <FRONTEND_URL>/settings, both in the
+          # authorization request and in the code exchange (redirect_uri must match).
+          redirect_uris:
+            - url: {{ .Values.oidc.postiz.redirectUri | quote }}
+              matching_mode: strict
+          # Postiz reads only "email" and "sub" from the userinfo endpoint, so no
+          # groups mapping. sub_mode stays at the default (hashed user id): Postiz
+          # stores "sub" as the permanent identifier of the account, and a username
+          # can be renamed.
+          property_mappings:
+            - !Find [authentik_providers_oauth2.scopemapping, [managed, goauthentik.io/providers/oauth2/scope-email]]
+            - !Find [authentik_providers_oauth2.scopemapping, [managed, goauthentik.io/providers/oauth2/scope-openid]]
+            - !Find [authentik_providers_oauth2.scopemapping, [managed, goauthentik.io/providers/oauth2/scope-profile]]
+          signing_key: !Find [authentik_crypto.certificatekeypair, [name, "authentik Self-signed Certificate"]]
+
+      # Application
+      - model: authentik_core.application
+        identifiers:
+          slug: postiz
+        attrs:
+          name: Postiz
+          icon: {{ .Values.oidc.postiz.icon | quote }}
+          provider: !Find [authentik_providers_oauth2.oauth2provider, [name, "Postiz OAuth"]]
+
+      # Policy binding - postiz-admins group. Postiz creates an account for anyone
+      # authentik lets in (DISABLE_REGISTRATION does not apply to the GENERIC
+      # provider), so this binding is the only access control.
+      - model: authentik_policies.policybinding
+        identifiers:
+          order: 0
+          target: !Find [authentik_core.application, [slug, postiz]]
+          group: !Find [authentik_core.group, [name, postiz-admins]]
+        attrs:
+          enabled: true
+          negate: false
+          timeout: 30
