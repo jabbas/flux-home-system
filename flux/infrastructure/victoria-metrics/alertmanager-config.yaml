@@ -21,9 +21,31 @@ stringData:
       group_wait: 30s
       group_interval: 5m
       repeat_interval: 4h
+      routes:
+        # Watchdog (always firing) and InfoInhibitor exist for the alerting pipeline itself,
+        # not for a human: mailing them is pure noise.
+        - receiver: discard
+          matchers:
+            - alertname=~"Watchdog|InfoInhibitor"
+        # A warning that stays open is not news every 4 hours; remind once a day.
+        - receiver: email
+          matchers:
+            - severity="warning"
+          repeat_interval: 24h
+
+    # InfoInhibitor fires in a namespace that has only info alerts; this rule mutes them there,
+    # and they come through again as soon as a warning or critical alert appears in that namespace.
+    inhibit_rules:
+      - source_matchers:
+          - alertname="InfoInhibitor"
+        target_matchers:
+          - severity="info"
+        equal: ['namespace']
 
     receivers:
       - name: email
         email_configs:
           - to: jabbas@jabbas.eu
             send_resolved: true
+      # Receiver without any notification settings: alerts routed here are dropped.
+      - name: discard

@@ -180,16 +180,20 @@ spec:
       enabled: true
     kubeApiServer:
       enabled: true
+    # Both stay enabled on purpose, but they are unreachable (and alert) until the Talos machine
+    # config binds their metrics endpoints beyond localhost (bind-address 0.0.0.0).
     kubeControllerManager:
       enabled: true
     kubeScheduler:
       enabled: true
+    # Not monitored: Talos binds etcd and kube-proxy metrics to localhost, so every scrape
+    # fails (TargetDown, ScrapePoolHasNoTargets). Disabling also drops their default rules.
     kubeEtcd:
-      enabled: true
+      enabled: false
     coreDns:
       enabled: true
     kubeProxy:
-      enabled: true
+      enabled: false
 
     # kube-state-metrics
     kube-state-metrics:
@@ -210,3 +214,10 @@ spec:
     defaultRules:
       enabled: true
       rules: {}
+      # These recording-rule groups are built on node-exporter metrics; node-exporter is
+      # disabled above, so they produce no data and fire RecordingRulesNoData.
+      groups:
+        kube-prometheus-node-recording.rules:
+          enabled: false
+        node.rules:
+          enabled: false
